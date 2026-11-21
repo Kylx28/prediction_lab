@@ -11,6 +11,7 @@ import time
 
 from .runner import ROOT, file_hash, json_hash, run_lock, write_json
 from .original_simpl import OriginalSimplPredictor
+from .context_ablation import add_context_arguments, context_from_args
 from .evaluation.scoring import read_scenario
 
 
@@ -28,6 +29,7 @@ def build_definition(base_manifest, base, ids, predictor):
         "variant": "simpl_original_av2", "num_past": 50, "encoder_steps": 48,
         "history_dt_s": 0.1, "history_policy": predictor.history_window.to_dict()["policy"],
         "history_ablation": predictor.history_window.to_dict(),
+        "context_ablation": predictor.context_limits.to_dict(),
         "map_features": predictor.map_feature_spec.mode,
         "map_feature_ablation": predictor.map_feature_spec.to_dict(),
         "num_modes": 6, "num_future": 60, "output_dt_s": 0.1,
@@ -36,7 +38,8 @@ def build_definition(base_manifest, base, ids, predictor):
     config["original_simpl"] = predictor.settings
     source_files = [ROOT / "benchmark/original_simpl.py", ROOT / "benchmark/original_runner.py",
                     ROOT / "benchmark/runner.py", ROOT / "benchmark/evaluation/scoring.py",
-                    ROOT / "scripts/run_original_benchmark.py", ROOT / "benchmark/history_ablation.py", ROOT / "benchmark/map_ablation.py"]
+                    ROOT / "scripts/run_original_benchmark.py", ROOT / "benchmark/history_ablation.py", ROOT / "benchmark/map_ablation.py", ROOT / "benchmark/context_ablation.py",
+                    ROOT / "benchmark/context_runner.py", ROOT / "scripts/run_context_ablation.py"]
     return {
         "schema_version": 1, "config": config, "subset": "base_run", "scenario_ids": ids,
         "source_hashes": {sid: base_manifest["definition"]["source_hashes"][sid] for sid in ids},
@@ -53,7 +56,7 @@ def build_definition(base_manifest, base, ids, predictor):
     }
 
 
-def run(base, destination, *, limit=None, device="cuda", settings=None, history_steps=None, map_features=None):
+def run(base, destination, *, limit=None, device="cuda", settings=None, history_steps=None, map_features=None, context_limits=None):
     base, destination = Path(base).resolve(), Path(destination).resolve()
     if base == destination:
         raise ValueError("Use a separate output run; the baseline must remain unchanged")
@@ -69,7 +72,7 @@ def run(base, destination, *, limit=None, device="cuda", settings=None, history_
         raise ValueError("No scenarios selected")
     for sid in ids:
         verify_base(base, sid, base_manifest["definition"])
-    predictor = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features)
+    predictor = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits)
     definition = build_definition(base_manifest, base, ids, predictor)
     signature = json_hash(definition)
     with run_lock(destination):
@@ -142,10 +145,11 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--model-config", type=Path, default=ROOT / "config/original_model.json")
+    add_context_arguments(parser)
     args = parser.parse_args()
     settings = json.loads(args.model_config.read_text())
     print(json.dumps(run(args.base_run, args.run_dir, limit=args.limit, device=args.device, settings=settings,
-                         history_steps=args.history_steps, map_features=args.map_features)))
+                         history_steps=args.history_steps, map_features=args.map_features, context_limits=context_from_args(args))))
 
 
 if __name__ == "__main__":

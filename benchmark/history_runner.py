@@ -5,11 +5,12 @@ from pathlib import Path
 
 from .history_ablation import HistoryWindow
 from .map_ablation import MapFeatures
+from .context_ablation import ContextLimits, add_context_arguments, context_from_args
 from .original_runner import run
 from .runner import ROOT, file_hash, json_hash, run_lock, write_json
 
 
-def run_grid(base, output_root, steps=(8, 16, 32, 48), limit=None, device="cuda", settings=None, map_features=None):
+def run_grid(base, output_root, steps=(8, 16, 32, 48), limit=None, device="cuda", settings=None, map_features=None, context_limits=None):
     base, output_root = Path(base).resolve(), Path(output_root).resolve()
     windows = [HistoryWindow(value) for value in steps]
     if not windows or len({window.steps for window in windows}) != len(windows):
@@ -20,15 +21,17 @@ def run_grid(base, output_root, steps=(8, 16, 32, 48), limit=None, device="cuda"
         raise ValueError("Use an output root outside the frozen baseline run")
     settings = settings or json.loads((ROOT / "config/original_model.json").read_text())
     map_spec = MapFeatures(settings.get("map_features", "full") if map_features is None else map_features)
+    context = ContextLimits(**(settings.get("context_limits", {}) if context_limits is None else context_limits))
     definition = {
+        "context_ablation": context.to_dict(),
         "base_run": str(base), "base_manifest_sha256": file_hash(base / "run_manifest.json"),
         "history_windows": [window.to_dict() for window in windows],
         "map_feature_ablation": map_spec.to_dict(),
         "limit": limit, "device": device, "model_settings": settings,
         "sources": {str(path.relative_to(ROOT)): file_hash(path) for path in (
             ROOT / "benchmark/history_ablation.py", ROOT / "benchmark/history_runner.py",
-            ROOT / "benchmark/original_simpl.py", ROOT / "benchmark/original_runner.py", ROOT / "benchmark/map_ablation.py")},
-        "controls": "fixed scenarios, labels, motion subset, current poses/velocities, native actor roster, map, checkpoint, 0.1 s grid and six modes",
+            ROOT / "benchmark/original_simpl.py", ROOT / "benchmark/original_runner.py", ROOT / "benchmark/map_ablation.py", ROOT / "benchmark/context_ablation.py")},
+        "controls": "fixed scenarios, labels, motion subset, current poses/velocities, selected actor roster, selected map, checkpoint, 0.1 s grid and six modes",
     }
     signature = json_hash(definition)
     with run_lock(output_root):
@@ -40,7 +43,7 @@ def run_grid(base, output_root, steps=(8, 16, 32, 48), limit=None, device="cuda"
         for window in windows:
             destination = output_root / f"history_{window.steps:02d}"
             result = run(base, destination, limit=limit, device=device, settings=settings,
-                         history_steps=window.steps, map_features=map_spec.mode)
+                         history_steps=window.steps, map_features=map_spec.mode, context_limits={k: getattr(context, k) for k in ContextLimits.__dataclass_fields__})
             results.append({"history_steps": window.steps, **result,
                             "run_manifest_sha256": file_hash(destination / "run_manifest.json")})
         write_json(output_root / "ablation_runs.json", {"signature": signature, "runs": results})
@@ -56,10 +59,11 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
     parser.add_argument("--model-config", type=Path, default=ROOT / "config/original_model.json")
+    add_context_arguments(parser)
     args = parser.parse_args()
     settings = json.loads(args.model_config.read_text())
     print(json.dumps(run_grid(args.base_run, args.output_root, args.history_steps,
-                              args.limit, args.device, settings, map_features=args.map_features), indent=2))
+                              args.limit, args.device, settings, map_features=args.map_features, context_limits=context_from_args(args)), indent=2))
 
 
 if __name__ == "__main__":

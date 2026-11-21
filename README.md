@@ -1006,3 +1006,89 @@ not an evaluation of a checkpoint trained without those inputs. Regression
 checks verify semantic-channel removal, unchanged geometry/context, absence of
 semantic leakage through other model inputs, native parity, CLI propagation,
 combined history/map ablations, and map-policy resume protection.
+
+
+## Agent and map context ablations
+
+The original PyTorch checkpoint supports independent observed-context limits:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--max-agents` | Maximum valid actors, including the focal actor | Native roster |
+| `--max-map-tokens` | Maximum native map polylines, each with 10 points | Native map |
+| `--agent-radius-m` | Maximum actor-anchor distance from the focal actor | No added radius |
+| `--map-radius-m` | Maximum polyline-anchor distance from the focal actor | No added radius |
+
+These options work in `run_original_benchmark.py`, `run_history_ablation.py`,
+`predict_scenario.py --predictor simpl_original`, and `original_simpl_adapter.py`.
+Model JSON settings may also contain a `context_limits` object with the same
+names using underscores. CLI values override that object as one complete policy;
+omitted fields then have no added restriction. With no CLI context options, the
+JSON policy is used. Without either, the native pipeline is unchanged.
+
+Selection happens after native preprocessing, before history masking and
+collation. The focal actor is always retained. Remaining actors and map
+polylines are selected by anchor distance to the focal actor, with native index
+breaking ties. Retained tokens keep their original ordering. Both axes of the
+relative-position tensor are sliced consistently with actor/map tensors.
+History, geometry, point spacing, anchors, checkpoint and forecast timing are
+unchanged. The pool cannot exceed what native preprocessing already provided.
+
+**These are caps on real tokens, not forced padded tensor sizes.** A scenario
+with fewer actors/polylines keeps its available context; no dummy interaction
+tokens are introduced. The original upstream network does not supply the
+attention-padding treatment needed to treat arbitrary zero tokens as absent.
+A radius that removes every map token raises an error rather than silently
+excluding that scenario from evaluation.
+
+Prediction diagnostics contain `context_ablation` with the available/selected
+counts, selected track IDs, native indices, anchor distances, and total selected
+scene tokens. The policy is included in run manifests and adapter provenance;
+changing it rejects resume into the same directory. Existing runs/results remain
+readable. Use new directories after source changes.
+
+Run the four controlled cases on the same 1,000 scenarios:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/opt/onnxruntime-gpu/lib:${LD_LIBRARY_PATH:-}"
+
+.venv-original/bin/python scripts/run_context_ablation.py \
+  --base-run runs/initial_1000_predictions \
+  --output-root runs/original_context_1000 \
+  --history-steps 48 --map-features geometry-only \
+  --max-agents 50 --max-map-tokens 300
+
+for case in baseline agents_only map_only combined; do
+  .venv-original/bin/python scripts/score_benchmark.py \
+    "runs/original_context_1000/$case" \
+    --output-dir "results/original_context_1000/$case"
+done
+```
+
+`baseline` explicitly uses native context even if the model settings specify
+limits. `agents_only` applies only actor limits, `map_only` applies only map
+limits, and `combined` applies both. All four share history and semantic-feature
+settings; centerline forecasts and reference labels are copied from the same
+frozen base run. Use `--limit 2 --device cpu` with a separate output root for a
+quick smoke test. The runner does not launch a full experiment automatically.
+
+The 50-agent/300-polyline values match current Artemis capacity settings, but
+this is **not an exact Autoware input emulation**: native eligibility, focal
+reference, lane sampling, feature encoding and interaction behavior remain
+upstream. Do not interpret `--map-radius-m 150` as matching Autoware's map range
+without also matching its reference and distance rule. Start with count-only
+limits to isolate capacity. For sensitivity, repeat with 25/150 and 100/600 in
+separate output roots; 100/600 cannot add context missing from the native pool.
+
+For a single combined run, use the same four options on
+`run_original_benchmark.py`. To test interaction with history, pass them to
+`run_history_ablation.py` with a new output root. This holds the selected roster
+and map fixed across history windows. These are inference-time restrictions of
+a pretrained checkpoint, not results of retraining with smaller context.
+
+Regression checks:
+
+```bash
+.venv-original/bin/python -m unittest tests.test_context_ablation -v
+```

@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from .predictors import PREDICTOR_NAMES, create_predictor, request_scenario
+from .context_ablation import add_context_arguments, context_from_args
 
 
 def main(default_predictor=None):
@@ -25,7 +26,10 @@ def main(default_predictor=None):
     parser.add_argument("--stream", action="store_true", help="One JSON request per line, reuse the adapter")
     parser.add_argument("--describe", action="store_true", help="Print adapter/model provenance instead of predicting")
     parser.add_argument("--overwrite", action="store_true")
+    add_context_arguments(parser)
     args = parser.parse_args()
+    if context_from_args(args) is not None and args.predictor != "simpl_original":
+        parser.error("Context limits apply to simpl_original only")
     if args.map_features is not None and args.predictor != "simpl_original":
         parser.error("--map-features applies to simpl_original only")
     if args.history_steps is not None and args.predictor != "simpl_original":
@@ -44,7 +48,7 @@ def main(default_predictor=None):
     try:
         predictor = create_predictor(args.predictor, config=config, original_settings=settings,
                                      device=args.device, timeout=args.timeout_s, history_steps=args.history_steps,
-                                     map_features=args.map_features)
+                                     map_features=args.map_features, context_limits=context_from_args(args))
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent, delete=False) as output:

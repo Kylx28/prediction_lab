@@ -16,6 +16,7 @@ import numpy as np
 from .runner import ROOT, file_hash, validate_prediction
 from .history_ablation import HistoryWindow, apply_history_window
 from .map_ablation import MapFeatures, apply_map_features
+from .context_ablation import ContextLimits, apply_context_limits
 
 PINNED_COMMIT = "2a33314c92f42feee2b1b1b863f394672cd23eca"
 COMPATIBILITY_PATCHES = {
@@ -94,12 +95,13 @@ def observed_scenario(payload):
 
 
 class OriginalSimplPredictor:
-    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None):
+    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None, context_limits=None):
         import torch
         settings = settings or json.loads((ROOT / "config/original_model.json").read_text())
         self.history_window = HistoryWindow(settings.get("history_steps", 48) if history_steps is None else history_steps)
         self.map_feature_spec = MapFeatures(settings.get("map_features", "full") if map_features is None else map_features)
-        self.settings = dict(settings, history_steps=self.history_window.steps, map_features=self.map_feature_spec.mode,
+        self.context_limits = ContextLimits(**(settings.get("context_limits", {}) if context_limits is None else context_limits))
+        self.settings = dict(settings, context_limits={k: getattr(self.context_limits, k) for k in ContextLimits.__dataclass_fields__}, history_steps=self.history_window.steps, map_features=self.map_feature_spec.mode,
                              history_ablation=not self.history_window.native)
         self.upstream = Path(settings["upstream"])
         self.provenance = source_manifest(self.upstream)
@@ -143,9 +145,11 @@ class OriginalSimplPredictor:
             dataframe.to_pickle(feature_dir / "scenario.pkl")
             with redirect_stdout(io.StringIO()):
                 dataset = self.dataset_class(str(feature_dir), mode="test", obs_len=50, pred_len=60, aug=False)
-                sample, history_metadata = apply_history_window(dataset[0], self.history_window)
+                sample, context_metadata = apply_context_limits(dataset[0], self.context_limits)
+                sample, history_metadata = apply_history_window(sample, self.history_window)
                 batch = dataset.collate_fn([sample])
                 batch["HISTORY_ABLATION"] = history_metadata
+                batch["CONTEXT_ABLATION"] = context_metadata
         if sample["TRAJS"]["TRAJS_TID"][0] != payload["target_track_id"]:
             raise ValueError("Upstream focal actor does not match requested target")
         if tuple(batch["ACTORS"].shape[1:]) != (14, 48) or tuple(batch["LANES"].shape[1:]) != (10, 16):
@@ -184,6 +188,7 @@ class OriginalSimplPredictor:
                             "lane_tensor_shape": list(batch["LANES"].shape),
                             "observed_steps": 50, "encoder_steps": 48, "encoder_history_span_s": 4.7,
                             "history_ablation": batch["HISTORY_ABLATION"],
+                            "context_ablation": batch["CONTEXT_ABLATION"],
                             "map_features": self.map_feature_spec.mode,
                             "map_feature_ablation": batch["MAP_FEATURE_ABLATION"],
                             "preprocess_ms": (prepared - started) * 1000,
