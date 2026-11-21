@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "name": "av2_validation_simpl_vs_centerline",
+  "paths": {
+    "artemis": "/home/kyle/aUToronto/artemis_ws/src/artemis",
+    "dataset": "/home/kyle/aUToronto/data/argoverse/val/val",
+    "onnx": "/home/kyle/aUToronto/autoware_data/ml_models/simpl_prediction/simpl.onnx"
+  },
+  "protocol": {
+    "split": "val",
+    "target_category": "FOCAL_TRACK",
+    "context": "all observed actors, subject to existing SIMPL class and capacity filters",
+    "observed_steps": 50,
+    "forecast_steps": 60,
+    "dt_s": 0.1,
+    "cutoff_timestep": 49,
+    "first_future_timestep": 50,
+    "horizons_s": [
+      1,
+      3,
+      5,
+      6
+    ],
+    "miss_threshold_m": 2,
+    "subsets": [
+      "all_focal_targets",
+      "moving_vehicle_focal_targets"
+    ],
+    "motion_window_s": 1,
+    "motion_min_displacement_m": 1,
+    "one_forecast_per_scenario": true,
+    "future_access": "scorer_only",
+    "metric_convention": "independent minADE and minFDE; custom comparison, no leaderboard equivalence claimed"
+  },
+  "simpl": {
+    "history_policy": "last 8 consecutive observed grid states ending at timestep 49; mask missing observations",
+    "history_dt_s": 0.1,
+    "history_dt_status": "benchmark assumption; checkpoint training cadence undocumented",
+    "num_past": 8,
+    "num_modes": 6,
+    "num_future": 80,
+    "output_dt_s": 0.1,
+    "output_dt_evidence": "Artemis postprocessor kPredictionTimeStep",
+    "output_crop_steps": 60,
+    "score_threshold": 0,
+    "pedestrian_heading": "dataset_heading",
+    "stationary_override": false,
+    "training_dataset": "undocumented",
+    "evaluation_type": "transfer evaluation; overlap with checkpoint training cannot be ruled out",
+    "cuda_device_id": 0
+  },
+  "centerline": {
+    "horizon_s": 6,
+    "dt_s": 0.1,
+    "warmup": "feed complete observed history in chronological order",
+    "reset_state_each_scenario": true,
+    "fallback": "existing constant_velocity"
+  },
+  "selection": {
+    "seed": "av2-benchmark-v1",
+    "pilot_size": 32,
+    "initial_subset_size": 1000,
+    "order": "ascending sha256(seed + '/' + scenario_id)",
+    "full_validation_after_adapter_checks": true
+  },
+  "class_mapping": {
+    "vehicle": "VEHICLE",
+    "pedestrian": "PEDESTRIAN",
+    "motorcyclist": "MOTORCYCLIST",
+    "cyclist": "CYCLIST",
+    "bus": "LARGE_VEHICLE",
+    "static": null,
+    "background": null,
+    "construction": null,
+    "riderless_bicycle": null,
+    "unknown": null
+  },
+  "open_questions": [
+    "Verify training-time input and output cadence against an authoritative export configuration if available.",
+    "Verify lane feature semantics and local coordinate transforms with scenario overlays during adapter implementation.",
+    "Define missing dimensions/default z only where required by predictor inputs; record choices in adapter configuration.",
+    "Ensure focal target survives ego-based SIMPL neighbor trimming; report unsupported or excluded targets without silently changing inputs."
+  ],
+  "adapters": {
+    "dimensions_policy": "AV2 motion forecasting omits dimensions; zero placeholders for fields unused by these prediction algorithms",
+    "centerline_lane_types": [
+      "VEHICLE",
+      "BUS"
+    ],
+    "map_polyline_points": 20,
+    "actor_z_m": 0.0,
+    "centerline_clock_origin_s": 1.0,
+    "actor_selection_tiebreak": "numeric_id",
+    "actor_dimensions_m": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "runtime": {
+    "library_directories": [
+      "/usr/lib/wsl/lib",
+      "/opt/onnxruntime-gpu/lib"
+    ]
+  }
+}
