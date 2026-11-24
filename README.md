@@ -1,4 +1,75 @@
-# AV2 SIMPL versus centerline benchmark
+# Prediction Lab
+
+Offline motion prediction evaluation and Artemis tracking-data fine-tuning.
+The canonical checkout is `/home/kyle/aUToronto/prediction_lab`. The former
+`/home/kyle/aUToronto/prediction_benchmark` path remains a compatibility symlink
+for existing ROS launch defaults, virtual-environment entry points, build
+caches and archived experiment paths. Existing commands below still work.
+
+The Python `benchmark` package and its public interfaces retain their names.
+The internal CMake project name also stays unchanged for build provenance.
+Artemis remains an external source dependency; datasets and model weights are
+not committed here. The GitHub remote is unchanged by the local rename.
+
+## Artemis fine-tuning foundation
+
+Step 1 adds recursive bag inventory, collection-date grouping, schema checks,
+source fingerprints, and preliminary tracking/window statistics. Step 2 adds
+a causal offline reader for the three manual-driving bags and a model-free
+audit against the production ROS callbacks and preprocessing tensors. Step 3
+builds compressed supervised scenes, masked future targets, quality diagnostics
+and explicit session-split manifests. Step 4 adds a gradient-enabled original
+model adapter, actor-local targets and variable-size batching. Step 5 adds
+scoring-head training, weighted ranking losses, top-1 validation, checkpointing
+and resume. Normal training requires reviewed split assignments; the initial
+three-bag corpus supports explicitly marked development smoke runs only.
+
+The expanded October 28 corpus uses a separate same-drive chronological
+train/validation configuration: bags 0-11 train, bag 12 excluded as a temporal
+buffer, and bags 13-15 plus 28 validate. Use
+`config/training/score_head_expanded.json` after preparing that dataset. See the
+[expanded-corpus commands](training/README.md#expanded-october-28-corpus).
+
+See [training/README.md](training/README.md) for commands, limitations and the
+remaining milestones. Configuration lives in
+`config/training/artemis_inventory.json`; the generated first-pass inventory is
+`reports/training_inventory/inventory.json` with a readable `.txt` companion.
+Manual-reader audit results are written to `reports/manual_reader/summary.json`.
+The initial scene corpus is `datasets/manual_scenes_v1/manifest.json`. It contains
+464 scenes and 5,400 supervised actor windows; the current three-bag collection
+remains unassigned pending session review and an independent validation split.
+Adapter parity and gradient-audit results are in
+`reports/original_training_adapter/validation.json`.
+
+Active original-model checkpoint paths are project-relative. Archived run
+manifests and results are preserved unchanged. The compatibility symlink keeps
+the existing environments usable without reinstalling packages or rewriting
+historical experiments. Do not remove it until those external callers and
+environment entry points have been migrated.
+
+## Original versus Autoware SIMPL videos
+
+Compare both SIMPL checkpoints at six seconds using the native original-model
+run, which preserves the baseline Autoware forecasts. All committed scenario
+artifacts are hash-checked before scoring. This reuses saved inference outputs:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+.venv-original/bin/python scripts/compare_simpl_models.py \
+  runs/original_av2_native_1000 \
+  --output-dir results/autoware_vs_original_6s_1000
+```
+
+Use a new output directory for each invocation. Outputs include paired metrics,
+a JSON comparison report, five diagnostic MP4 examples, PNG previews, and an
+`index.html` gallery. Each panel displays all six probability-ranked modes,
+including low-confidence modes, with shared map bounds and separate legends.
+Videos animate a fixed forecast at half speed; they do not rerun inference.
+Selection uses future labels, requires moving vehicles with at least 15 m net
+future displacement, and includes a sustained turn, alternate-mode recovery,
+each model's largest top-1 advantage, and straight driving. These examples are
+diagnostic, rather than an unbiased visual sample. Original SIMPL uses its native
+50-state observation window (48 encoder slots); Autoware uses eight states.
 
 This directory contains local benchmark tools and experiment records. Artemis is
 an external source dependency at the path in config/experiment.json. All new
@@ -1091,4 +1162,380 @@ Regression checks:
 
 ```bash
 .venv-original/bin/python -m unittest tests.test_context_ablation -v
+```
+
+## Experiment 1: Autoware adapter correctness
+
+Run the frozen Autoware SIMPL export through explicit feature, frame and timing
+checks before attributing its accuracy gap to training:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+source /opt/ros/jazzy/setup.bash
+source /home/kyle/aUToronto/artemis_ws/install/setup.bash
+
+.venv/bin/python scripts/validate_autoware_adapter.py \
+  --base-run runs/pilot_predictions \
+  --scenario-count 3 \
+  --output-dir reports/autoware_adapter_audit
+```
+
+Use a new output directory for each audit. The command builds an isolated
+`build/autoware_audit/simpl_audit` executable against the existing frozen
+`build/libsimpl_core.a`; it does not rebuild the evaluation binaries or modify
+Artemis. It verifies the checkpoint, frozen adapter, required headers and ONNX
+Runtime hashes first. CUDA and the existing benchmark build are required.
+
+Checks include:
+
+- ONNX validation and exact input/output names, shapes and float32 types.
+- Independent numeric checks of actor displacement, heading, velocity, class,
+  availability and padding channels, including nonzero yaw and lateral velocity.
+- Map segment midpoint/direction features and relative-position tensor axes,
+  channel order, scaling and padded entries.
+- Straight, stationary, turning and missing-history synthetic observations,
+  plus the first N frozen real scenarios. No future annotations are loaded.
+- Translation and positive/negative rotation of each scenario, transforming
+  all actor/map positions, headings and velocity vectors consistently.
+- Six-mode probability normalization, raw local-to-world output reconstruction,
+  score ordering, and numerical agreement with the frozen evaluation wrapper.
+- Known synthetic output trajectories through the real postprocessor: current
+  pose at t=0, first future point at 0.1 s, 80 future points, and the evaluation
+  crop of 60 future points through 6 s. This timing check does not depend on
+  whether a learned prediction follows an ideal straight line.
+
+The default run has 28 cases: seven scenarios with four coordinate variants.
+`report.json` records checks, tolerances through measured errors, model/config
+provenance, artifact hashes and limitations. Each case stores observed input,
+prediction, checks and compressed input/raw-output tensors in `tensors.npz`.
+Failures return a nonzero exit status and preserve a partial report once case
+execution has started. Existing audit directories are never overwritten.
+
+World-coordinate comparisons explicitly account for the float32 representation
+used by Artemis prediction messages. Input-feature tolerances are 1e-5 for
+actors and 2e-5 for map/RPE; rigid-transform input tolerance is 5e-5. Prediction
+equivariance allows 0.01 m and probability invariance 1e-4. These are numerical
+consistency checks, not accuracy thresholds.
+
+The audit documents the existing missing-slot behavior, including displacement
+differences adjacent to a missing slot. Passing means the benchmark matches the
+frozen implementation; it does not establish that this convention matches
+training. It also does not establish the checkpoint's training cadence, compare
+PyTorch against ONNX, or exercise ROS node callbacks. Those remain separate
+questions when interpreting the performance gap.
+
+Test the analytic fixtures with:
+
+```bash
+.venv/bin/python -m unittest tests.test_autoware_audit -v
+```
+
+## Experiment 2: compare both input pipelines
+
+Use the passed experiment-1 artifacts to compare both native preprocessing
+pipelines on identical observed real scenarios:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+.venv-original/bin/python scripts/audit_pipeline_inputs.py \
+  --source-audit reports/autoware_adapter_experiment_1_v3 \
+  --output-dir reports/pipeline_input_audit
+```
+
+Set `--source-audit` to your actual passed experiment-1 output directory and
+choose a new output directory. The comparison reuses every real scenario in
+that audit (three in the initial run). It verifies saved input/tensor hashes,
+then runs upstream preprocessing at full native history with full map features
+and no context caps. No new forecasts or future labels are needed. The original
+checkpoint is loaded on CPU to construct its verified preprocessing adapter.
+
+`report.json` and each scenario's `comparison.json` record:
+
+- Actor roster overlap, eligibility/class differences, observation counts and
+  actual padded actor slots.
+- Last-eight-slot comparisons after aligning actor IDs and common channels.
+  Valid observations, the first-slot boundary displacement, and samples beside
+  missing observations are reported separately.
+- World-coordinate actor anchors and actor-pair relative-position features,
+  with the tensor layouts aligned explicitly.
+- Actual map token counts, padding, segment lengths, source geometry types,
+  anchors, and directed nearest-segment-midpoint discrepancies. Map tokens do
+  not have one-to-one correspondence, so those distances are not lane errors.
+
+Open `index.html` in the output directory for map overlays and actor-history
+plots. Blue is upstream, orange is Autoware. Map overlays show the actual encoded
+segments, token anchors and directions. Each scenario also includes a context
+actor with missing observations when available. `features.npz` saves upstream
+tensors and reconstructed world geometry; frozen Autoware tensors remain in
+the referenced experiment-1 directory.
+
+The initial three scenarios show close agreement on valid common actor inputs,
+but different actor rosters, map construction, padding and missing-history
+encoding. This detailed audit identifies ablation candidates; it does not
+quantify their causal effect on accuracy or establish dataset-wide prevalence.
+
+```bash
+.venv-original/bin/python -m unittest tests.test_pipeline_audit -v
+```
+
+## Experiment 3: Autoware-style map construction
+
+The original checkpoint accepts `--map-construction autoware` with
+`--map-features geometry-only`. This replaces only map geometry construction;
+native actor selection, features, history and output timing remain unchanged.
+The default `--map-construction native` preserves the original pipeline.
+The option is available on `run_original_benchmark.py`, `predict_scenario.py
+--predictor simpl_original`, and `original_simpl_adapter.py`. Model settings can
+also set `map_construction`.
+
+The intervention uses the audited Autoware map adapter: 20-point source
+resampling, centerlines/boundaries/crosswalks, flattened point splitting with
+the configured point count and break distance, 150 m source-polyline range
+around ego, then the nearest 300 constructed tokens. It transforms map anchors
+into the original model's scene frame and recomputes native map-related RPE.
+The four geometry channels are retained; all twelve upstream map semantic
+channels are zero. Actor-to-actor RPE is unchanged.
+
+Only valid constructed tokens are inserted. Unused capacity is **not padded**,
+so this experiment isolates map construction from the padding experiment.
+The same nine populated segment slots and tenth zero slot from the Autoware
+representation are preserved. An empty constructed map raises an error rather
+than silently dropping a target. Full semantic features are rejected because
+the replacement geometry has no equivalent upstream semantic annotations.
+
+Run and score the fixed 1,000 scenarios:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/opt/onnxruntime-gpu/lib:${LD_LIBRARY_PATH:-}"
+
+.venv-original/bin/python scripts/run_original_benchmark.py \
+  --base-run runs/initial_1000_predictions \
+  --run-dir runs/original_autoware_map_1000 \
+  --history-steps 48 --map-features geometry-only \
+  --map-construction autoware --device cuda
+
+.venv-original/bin/python scripts/score_benchmark.py \
+  runs/original_autoware_map_1000 \
+  --output-dir results/original_autoware_map_1000
+```
+
+Compare with `results/original_context_1000/baseline`, which uses native map
+geometry, geometry-only features, full history and no additional actor caps.
+The checkpoint, targets and references are identical. This is a map
+representation ablation of the original checkpoint, not an evaluation of the
+Autoware checkpoint or a model retrained for this geometry.
+
+Construction settings, map counts and source hashes are signed into the run
+manifest and saved in prediction diagnostics. Changing construction mode
+rejects resume into the same run. Existing results remain readable, but use new
+run directories when source hashes change.
+
+```bash
+.venv-original/bin/python -m unittest tests.test_autoware_map -v
+```
+
+These tests compare replacement map features against the three frozen C++ audit
+snapshots, assert exact preservation of actor tensors and actor-to-actor RPE,
+exercise six-mode inference and check resume protection.
+
+## Experiment 4: zero-token padding and a masked control
+
+`--token-padding none|unmasked|masked` is available on the original-model runner
+and predictor adapters. `none` is the default and preserves the previous model
+inputs. Padding is applied after actor/map feature construction:
+
+- `unmasked`: append entirely zero actor/map feature rows, leaving the dummy
+  tokens visible to every fusion attention layer. RPE involving dummy tokens is
+  zero, matching the Autoware preprocessor's treatment of unused context slots.
+- `masked`: use identical padded features and RPE but exclude dummy keys from
+  attention at every fusion layer. Real-token queries retain access to every
+  real token. This control should reproduce the unpadded forecast numerically.
+
+Padding raises tensor sizes to at least 50 actors and 300 map tokens. Real
+actors/maps are never trimmed: scenes with more than 50 native actors keep all
+of them. This avoids confounding padding with actor selection. Capacities can
+be changed in a model JSON using `padding_actor_capacity` and
+`padding_map_capacity`. The actor history, class channels and map features of
+real tokens remain unchanged. Dummy actors have all channels zero, including
+cos(yaw), class and availability. They are not published as predictions; the
+benchmark still evaluates only the real focal actor.
+
+Run both variants on the fixed experiment-3 map geometry and full history:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/opt/onnxruntime-gpu/lib:${LD_LIBRARY_PATH:-}"
+
+for mode in unmasked masked; do
+  .venv-original/bin/python scripts/run_original_benchmark.py \
+    --base-run runs/initial_1000_predictions \
+    --run-dir "runs/original_autoware_map_padding_1000/$mode" \
+    --history-steps 48 --map-features geometry-only \
+    --map-construction autoware --token-padding "$mode" --device cuda
+
+  .venv-original/bin/python scripts/score_benchmark.py \
+    "runs/original_autoware_map_padding_1000/$mode" \
+    --output-dir "results/original_autoware_map_padding_1000/$mode"
+done
+```
+
+Compare with `results/original_autoware_map_1000` (no padding). Padding policy
+and actual real/dummy token counts are recorded in manifests and prediction
+diagnostics. Changing policy rejects resume into an existing run directory.
+No upstream source, weights, frozen C++ executable or Artemis package is
+modified. Padding modes can also be set through `token_padding` in model JSON.
+
+The exported Autoware graph has three inputs (actor, lane, RPE), and its four
+fusion-attention softmax operations directly consume attention-logit matrix
+products without a padding-mask operation. The original upstream implementation
+accepts a key-padding mask, which makes the masked control possible without
+changing its weights. This experiment measures sensitivity of the original
+checkpoint to unused slots; it does not establish how the Autoware checkpoint
+was trained or guarantee identical sensitivity across checkpoints.
+
+```bash
+.venv-original/bin/python -m unittest tests.test_token_padding -v
+```
+
+Checks cover dummy features, exact preservation/remapping of real feature/RPE
+blocks, mask axes, no real-token truncation, masked numerical parity on the
+three audited scenarios, and finite unmasked forecasts.
+
+## Experiment 5: history length with matched map, padding and temporal encoding
+
+The history-grid runner accepts `--map-construction`, `--token-padding` and
+`--history-encoding` so the map/padding conventions can stay fixed across
+history lengths. `--history-encoding native` is the default and preserves the
+earlier history ablation. `--history-encoding autoware` rebuilds only temporal
+actor features from the retained observed slots, using the audited Autoware
+conventions:
+
+- Current-actor-local positions, velocities and headings.
+- First retained displacement zero; subsequent displacements use successive
+  retained positions, including the existing Autoware missing-position rule.
+- Missing positions are zero in actor-local coordinates; missing velocity is
+  zero, heading channels are cos=1/sin=0, current class is retained, and
+  availability is zero.
+- Every channel before the retained window is zero. Real actor identities,
+  current anchors, map geometry, RPE and padding policy stay fixed.
+
+The original checkpoint retains seven class channels and a **48-slot encoder**.
+The eight-observation variant matches the export's common last-eight feature
+channels but is not an eight-slot network. Unknown/static context actors remain
+in the native roster. This is an inference-time history/encoding ablation,
+not retraining or complete reproduction of the Autoware model's inputs.
+
+Run 8/16/32/48 retained observations (0.7/1.5/3.1/4.7 s spans) on the same 1,000
+scenarios with experiment-4 unmasked token padding and experiment-3 geometry:
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/opt/onnxruntime-gpu/lib:${LD_LIBRARY_PATH:-}"
+
+.venv-original/bin/python scripts/run_history_ablation.py \
+  --base-run runs/initial_1000_predictions \
+  --output-root runs/original_history_matched_1000/autoware \
+  --history-steps 8 16 32 48 --map-features geometry-only \
+  --map-construction autoware --token-padding unmasked \
+  --history-encoding autoware --device cuda
+
+for steps in 08 16 32 48; do
+  .venv-original/bin/python scripts/score_benchmark.py \
+    "runs/original_history_matched_1000/autoware/history_$steps" \
+    --output-dir "results/original_history_matched_1000/autoware/history_$steps"
+done
+```
+
+To separate encoding changes from history length, also run an eight-observation
+native-encoding control with the same map and padding:
+
+```bash
+.venv-original/bin/python scripts/run_original_benchmark.py \
+  --base-run runs/initial_1000_predictions \
+  --run-dir runs/original_history_matched_1000/native/history_08 \
+  --history-steps 8 --history-encoding native --map-features geometry-only \
+  --map-construction autoware --token-padding unmasked --device cuda
+
+.venv-original/bin/python scripts/score_benchmark.py \
+  runs/original_history_matched_1000/native/history_08 \
+  --output-dir results/original_history_matched_1000/native/history_08
+```
+
+The corresponding native-encoding full-history control is the existing
+`results/original_autoware_map_padding_1000/unmasked` from experiment 4. The
+Autoware-encoding 48-observation run is a new control: it also uses zero first
+displacement and Autoware-style missing observations. Compare history lengths
+within a single encoding before interpreting differences between encodings.
+
+Effective encoding policies are signed into manifests and stored in prediction
+diagnostics. Existing runs are never silently converted to the new encoding.
+The option is also available in the original predictor CLI and model JSON as
+`history_encoding`. Do not interpret longer windows with more missing states
+as equivalent to uniformly complete tracking histories.
+
+```bash
+.venv-original/bin/python -m unittest tests.test_history_encoding tests.test_history_ablation -v
+```
+
+Checks verify exact common-channel agreement with frozen eight-observation
+Autoware snapshots (within float32 tolerance), hidden-history isolation, zero
+boundary displacement and fixed map/actor context/padding across windows.
+
+## Experiment 6: training, checkpoint and export provenance
+
+The provenance audit reads the original checkpoints, infers the deployed
+ONNX architecture, fingerprints comparable weights, and records which training
+and export controls are actually possible. It does not alter weights, run
+training, or overwrite previous evaluation results.
+
+```bash
+cd /home/kyle/aUToronto/prediction_benchmark
+.venv-original/bin/python scripts/audit_training_provenance.py \
+  --public-sources reports/training_experiment_6 \
+  --output-dir reports/training_provenance_repeat
+```
+
+The output directory must not already contain `report.json`. The command uses
+the existing `.venv` interpreter for ONNX inspection and `.venv-original` for
+PyTorch checkpoint inspection, avoiding dependency changes to either evaluation
+environment. `--onnx-python` can select another interpreter with ONNX installed.
+
+The initial audit includes hash-verified snapshots of the official Hugging Face
+model card and file list at revision
+`e6218be55cdf82c0bb59b3672bb7e948ef12e549`, and the Autoware package README and
+directory listing retrieved on 2026-11-21. Reruns reuse these evidence snapshots;
+they do not silently substitute the latest online documentation. The audited
+export SHA-256 is
+`ad5e03983193c4d188432f314334697d6a216e7ffc91fb651eee5d6e4c42f492`.
+
+`onnx_inventory.json` records shapes, export metadata, inferred attention
+dimensions and initializer fingerprints. `report.json` compares all four
+locally available official SIMPL checkpoints, records the selected checkpoint's
+saved epoch/optimizer metadata, and tests strict parameter-shape compatibility.
+Named comparisons account for transposed ONNX MatMul weights and are supplemented
+with name-independent fingerprints. Nonconstant learned tensors are compared
+separately from constant-valued parameters and buffers. Exact identity says
+nothing about model quality; nonidentity does not identify a training dataset.
+
+The reference configuration strictly loads the selected AV2 checkpoint and
+documents its network/loss/optimizer implementation. The checkpoint does not
+embed the exact training arguments or dataset snapshot. Public single-GPU and
+DDP scripts differ, so the audit does not label their batch size, augmentation
+flags or schedules as verified settings of the released checkpoint.
+
+The published Autoware card explicitly leaves training data/configuration
+undocumented, and its inspected model repository distributes ONNX/deployment
+artifacts without a PyTorch checkpoint. Consequently, direct Autoware
+PyTorch-to-ONNX parity and a same-architecture weight-only comparison remain
+unavailable. The report distinguishes unavailable controls from passed checks.
+It does not infer training cadence from the node's output dt or claim that
+the remaining accuracy gap proves inferior training.
+
+Finishing those controls requires the pre-export Autoware checkpoint, matching
+model definition/export script, and actual training data/configuration
+provenance. No uncontrolled retraining is substituted for these missing inputs.
+
+```bash
+.venv-original/bin/python -m unittest tests.test_training_provenance -v
 ```

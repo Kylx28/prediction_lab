@@ -1,7 +1,7 @@
 {
-  "upstream": "/home/kyle/aUToronto/prediction_benchmark/external/SIMPL",
+  "upstream": "external/SIMPL",
   "upstream_commit": "2a33314c92f42feee2b1b1b863f394672cd23eca",
-  "checkpoint": "/home/kyle/aUToronto/prediction_benchmark/external/SIMPL/saved_models/simpl_av2_bezier_ckpt-fix.tar",
+  "checkpoint": "external/SIMPL/saved_models/simpl_av2_bezier_ckpt-fix.tar",
   "checkpoint_sha256": "689f1e7c71129a9745b17dba998baf91120b578fe749cd413bf6564f6c911337",
   "device": "cuda",
   "seed": 0,

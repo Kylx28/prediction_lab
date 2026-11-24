@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark.runner import ROOT, file_hash, validate_preflight, write_json
+from benchmark.project_paths import cmake_source_directory
 
 
 def main():
@@ -22,12 +23,14 @@ def main():
     preflight = json.loads((ROOT / "reports/preflight.json").read_text())
     validate_preflight(config, preflight)
     build = ROOT / "build"
-    subprocess.run(["cmake", "-S", str(ROOT), "-B", str(build),
+    source_directory = cmake_source_directory(build)
+    build = source_directory / "build"
+    subprocess.run(["cmake", "-S", str(source_directory), "-B", str(build),
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DARTEMIS_SOURCE=" + config["paths"]["artemis"],
                     "-Donnxruntime_DIR=" + str(args.onnxruntime_dir)], check=True)
     subprocess.run(["cmake", "--build", str(build), "-j", str(args.jobs)], check=True)
-    source_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "cpp").glob("*"))]
+    source_files = [ROOT / "CMakeLists.txt", *sorted(path for path in (ROOT / "cpp").glob("*") if path.is_file())]
     runtime_root = args.onnxruntime_dir.resolve().parents[2]
     manifest = {
         "artemis_source_hashes": preflight["source"]["prediction_file_sha256"],

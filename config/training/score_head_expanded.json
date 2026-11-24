@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "dataset": "datasets/manual_scenes_expanded_v1",
+  "model_config": "config/original_model.json",
+  "output": "training_runs/original_score_head_expanded_v1",
+  "device": "cuda",
+  "seed": 0,
+  "epochs": 20,
+  "batch_size": 2,
+  "shuffle_buffer": 64,
+  "learning_rate": 0.0001,
+  "weight_decay": 0.0001,
+  "gradient_clip_norm": 1.0,
+  "early_stopping_patience": 5,
+  "scheduler": {
+    "factor": 0.5,
+    "patience": 2
+  },
+  "loss": {
+    "objective": "soft_error_ce",
+    "horizon_s": 5.0,
+    "ade_weight": 0.5,
+    "fde_weight": 0.5,
+    "temperature_m": 1.0,
+    "require_complete_horizon": true
+  },
+  "evaluation": {
+    "horizons_s": [
+      1.0,
+      3.0,
+      5.0,
+      6.0
+    ],
+    "miss_threshold_m": 2.0
+  },
+  "selection": {
+    "horizon_s": 5.0,
+    "metrics": [
+      "miss_rate",
+      "mean_fde_m",
+      "mean_ade_m"
+    ]
+  },
+  "smoke": {
+    "scenes": 6,
+    "epochs": 2
+  }
+}

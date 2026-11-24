@@ -21,6 +21,9 @@ def main(default_predictor=None):
     parser.add_argument("--timeout-s", type=float, default=120)
     parser.add_argument("--input", type=Path, help="Canonical input.json or runner request; default stdin")
     parser.add_argument("--output", type=Path, help="Prediction JSON/JSONL; default stdout")
+    parser.add_argument("--history-encoding", choices=["native", "autoware"], help="Original-model temporal feature convention")
+    parser.add_argument("--token-padding", choices=["none", "unmasked", "masked"], help="Original model zero-token padding policy")
+    parser.add_argument("--map-construction", choices=["native", "autoware"], help="Original model map construction")
     parser.add_argument("--map-features", choices=["full", "geometry-only"], help="Original model map information; default full")
     parser.add_argument("--history-steps", type=int, help="Original model: recent 1-47 observations; 48 = native full history")
     parser.add_argument("--stream", action="store_true", help="One JSON request per line, reuse the adapter")
@@ -28,6 +31,12 @@ def main(default_predictor=None):
     parser.add_argument("--overwrite", action="store_true")
     add_context_arguments(parser)
     args = parser.parse_args()
+    if args.history_encoding is not None and args.predictor != "simpl_original":
+        parser.error("--history-encoding applies to simpl_original only")
+    if args.token_padding is not None and args.predictor != "simpl_original":
+        parser.error("--token-padding applies to simpl_original only")
+    if args.map_construction is not None and args.predictor != "simpl_original":
+        parser.error("--map-construction applies to simpl_original only")
     if context_from_args(args) is not None and args.predictor != "simpl_original":
         parser.error("Context limits apply to simpl_original only")
     if args.map_features is not None and args.predictor != "simpl_original":
@@ -48,7 +57,7 @@ def main(default_predictor=None):
     try:
         predictor = create_predictor(args.predictor, config=config, original_settings=settings,
                                      device=args.device, timeout=args.timeout_s, history_steps=args.history_steps,
-                                     map_features=args.map_features, context_limits=context_from_args(args))
+                                     map_features=args.map_features, context_limits=context_from_args(args), map_construction=args.map_construction, token_padding=args.token_padding, history_encoding=args.history_encoding)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent, delete=False) as output:

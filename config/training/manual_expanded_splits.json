@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "reviewed": true,
+  "review_notes": "User requested train/validation splitting of all downloaded manual-driving bags. Inspected receive-time metadata shows 0-15 are consecutive chunks of one drive. Train 0-11; omit 12 as a temporal buffer; validate 13-15 and 28. Train-to-validation record-time gap: 104.784469 s. This is a same-drive temporal holdout, not independent-session validation; repeated locations and physical actors may occur in both partitions. No random scene split, no cross-bag history/label stitching, no test partition.",
+  "validation_scope": "same_drive_temporal_holdout",
+  "minimum_temporal_gap_s": 60.0,
+  "collection_id": "manual_2026_10_28",
+  "excluded_bags": [
+    {
+      "bag_id": "2026-10-28_manual_driving/2026-10-28_manual_driving_12",
+      "reason": "temporal_buffer",
+      "start_ns": 1793195200495011656,
+      "end_ns": 1793195305268901570
+    }
+  ],
+  "temporal_gap_s": 104.784469364,
+  "groups": {
+    "manual_2026_10_28_training_block": {
+      "bag_patterns": [
+        "2026-10-28_manual_driving_0/2026-10-28_manual_driving_0",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_1",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_2",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_3",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_4",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_5",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_6",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_7",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_8",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_9",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_10",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_11"
+      ],
+      "split": "train"
+    },
+    "manual_2026_10_28_validation_block": {
+      "bag_patterns": [
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_13",
+        "2026-10-28_manual_driving/2026-10-28_manual_driving_14",
+        "2026-10-28_manual_driving_15/2026-10-28_manual_driving_15",
+        "2026-10-28_manual_driving_28/2026-10-28_manual_driving_28"
+      ],
+      "split": "val"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "reviewed": false,
+  "review_notes": "All three manual-driving bags are conservatively one October 28 collection. Independent sessions have not been established. Review session identities before assigning splits; a fresh held-out drive is preferred.",
+  "groups": {
+    "manual_2026_10_28": {
+      "bag_patterns": ["2026-10-28_manual_driving_*"],
+      "split": "unassigned"
+    }
+  }
+}

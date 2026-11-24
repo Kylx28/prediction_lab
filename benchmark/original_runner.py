@@ -30,6 +30,10 @@ def build_definition(base_manifest, base, ids, predictor):
         "history_dt_s": 0.1, "history_policy": predictor.history_window.to_dict()["policy"],
         "history_ablation": predictor.history_window.to_dict(),
         "context_ablation": predictor.context_limits.to_dict(),
+        "history_encoding": predictor.history_encoding,
+        "token_padding": predictor.token_padding_spec.to_dict(),
+        "map_construction": predictor.map_construction,
+        "map_construction_settings": predictor.map_construction_settings,
         "map_features": predictor.map_feature_spec.mode,
         "map_feature_ablation": predictor.map_feature_spec.to_dict(),
         "num_modes": 6, "num_future": 60, "output_dt_s": 0.1,
@@ -39,7 +43,8 @@ def build_definition(base_manifest, base, ids, predictor):
     source_files = [ROOT / "benchmark/original_simpl.py", ROOT / "benchmark/original_runner.py",
                     ROOT / "benchmark/runner.py", ROOT / "benchmark/evaluation/scoring.py",
                     ROOT / "scripts/run_original_benchmark.py", ROOT / "benchmark/history_ablation.py", ROOT / "benchmark/map_ablation.py", ROOT / "benchmark/context_ablation.py",
-                    ROOT / "benchmark/context_runner.py", ROOT / "scripts/run_context_ablation.py"]
+                    ROOT / "benchmark/context_runner.py", ROOT / "scripts/run_context_ablation.py", ROOT / "benchmark/autoware_map.py",
+                    ROOT / "benchmark/autoware_audit.py", ROOT / "benchmark/adapters.py", ROOT / "benchmark/token_padding.py", ROOT / "benchmark/history_encoding.py"]
     return {
         "schema_version": 1, "config": config, "subset": "base_run", "scenario_ids": ids,
         "source_hashes": {sid: base_manifest["definition"]["source_hashes"][sid] for sid in ids},
@@ -56,7 +61,7 @@ def build_definition(base_manifest, base, ids, predictor):
     }
 
 
-def run(base, destination, *, limit=None, device="cuda", settings=None, history_steps=None, map_features=None, context_limits=None):
+def run(base, destination, *, limit=None, device="cuda", settings=None, history_steps=None, map_features=None, context_limits=None, map_construction=None, token_padding=None, history_encoding=None):
     base, destination = Path(base).resolve(), Path(destination).resolve()
     if base == destination:
         raise ValueError("Use a separate output run; the baseline must remain unchanged")
@@ -72,7 +77,7 @@ def run(base, destination, *, limit=None, device="cuda", settings=None, history_
         raise ValueError("No scenarios selected")
     for sid in ids:
         verify_base(base, sid, base_manifest["definition"])
-    predictor = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits)
+    predictor = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits, map_construction=map_construction, token_padding=token_padding, history_encoding=history_encoding)
     definition = build_definition(base_manifest, base, ids, predictor)
     signature = json_hash(definition)
     with run_lock(destination):
@@ -140,6 +145,9 @@ def main():
     parser.add_argument("--base-run", type=Path, required=True,
                         help="Existing completed AV2 run; reuse its observed inputs, targets, and centerline forecasts")
     parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--history-encoding", choices=["native", "autoware"], help="Real-actor temporal feature convention; default native")
+    parser.add_argument("--token-padding", choices=["none", "unmasked", "masked"], help="Zero-token padding policy; default none")
+    parser.add_argument("--map-construction", choices=["native", "autoware"], help="Original model map geometry construction; default native")
     parser.add_argument("--map-features", choices=["full", "geometry-only"], help="Map information for original SIMPL; default full")
     parser.add_argument("--history-steps", type=int, help="Retain recent 1-47 observations; 48 = native full history")
     parser.add_argument("--limit", type=int)
@@ -149,7 +157,7 @@ def main():
     args = parser.parse_args()
     settings = json.loads(args.model_config.read_text())
     print(json.dumps(run(args.base_run, args.run_dir, limit=args.limit, device=args.device, settings=settings,
-                         history_steps=args.history_steps, map_features=args.map_features, context_limits=context_from_args(args))))
+                         history_steps=args.history_steps, map_features=args.map_features, context_limits=context_from_args(args), map_construction=args.map_construction, token_padding=args.token_padding, history_encoding=args.history_encoding)))
 
 
 if __name__ == "__main__":

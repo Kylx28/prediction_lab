@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "reader_config": "config/training/manual_reader.json",
+  "reader_audit": "reports/manual_reader/summary.json",
+  "split_plan": "config/training/manual_splits.json",
+  "output": "datasets/manual_scenes_v1",
+  "scenes_per_shard": 32,
+  "validate_native_features": true,
+  "quality": {
+    "future_steps": 60,
+    "dt_ns": 100000000,
+    "max_gap_ns": 250000000,
+    "timestamp_tolerance_ns": 1000,
+    "require_full_future": true,
+    "min_future_steps": 10,
+    "min_history_steps": 10,
+    "jump_floor_m": 2.0,
+    "max_speed_mps": {"car": 55.0, "truck": 45.0, "bus": 40.0, "trailer": 40.0, "pedestrian": 10.0, "bicycle": 20.0, "motorcycle": 55.0},
+    "reject_history_crossing_break": true,
+    "motion_window_s": 1.0,
+    "motion_min_displacement_m": 1.0
+  },
+  "sampling": {"policy": "equal_class_motion_then_encounter", "moving_only": false}
+}

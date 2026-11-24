@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "bag_root": "../data/rosbags",
+  "bag_patterns": [
+    "2026-10-28_manual_driving_0/2026-10-28_manual_driving_0",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_1",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_2",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_3",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_4",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_5",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_6",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_7",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_8",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_9",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_10",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_11",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_13",
+    "2026-10-28_manual_driving/2026-10-28_manual_driving_14",
+    "2026-10-28_manual_driving_15/2026-10-28_manual_driving_15",
+    "2026-10-28_manual_driving_28/2026-10-28_manual_driving_28"
+  ],
+  "ros_package": "../artemis_ws/src/artemis/prediction/simpl_original",
+  "output": "reports/manual_reader_expanded_v1",
+  "working_frame": "odom",
+  "topics": {
+    "tracking": "/tracking/objects",
+    "odometry": "/odom",
+    "map": "/map/local",
+    "tf": "/tf",
+    "tf_static": "/tf_static"
+  },
+  "history": {
+    "max_gap_ns": 250000000,
+    "hold_ns": 100000000,
+    "retention_ns": 6000000000,
+    "stale_ns": 2000000000,
+    "reuse_gap_ns": 1000000000,
+    "rewind_ns": 500000000,
+    "max_samples": 512,
+    "max_tracks": 512,
+    "timestamp_tolerance_ns": 1000
+  },
+  "odometry_twist_in_child_frame": true,
+  "map_cache_size": 2,
+  "max_map_payload_bytes": 134217728,
+  "map_radius_m": 150.0,
+  "max_scene_tokens": 512,
+  "predict_all_supported_tracks": true,
+  "target_track_id": -1,
+  "origin_stride_ns": 500000000,
+  "parity_features_per_bag": 3
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "bag_root": "../data/rosbags",
+  "output": "reports/training_inventory/inventory.json",
+  "scan_mode": "sample",
+  "max_tracking_messages": 500,
+  "hash_mode": "sampled",
+  "working_frame": "odom",
+  "topics": {
+    "tracking": ["/tracking/objects"],
+    "odometry": ["/odom", "/novatel/oem7/odom"],
+    "map": ["/map/local", "/map/global"],
+    "tf": ["/tf"],
+    "tf_static": ["/tf_static"]
+  },
+  "expected_types": {
+    "tracking": "autoronto_msgs/msg/TrackedObjectArray",
+    "odometry": "nav_msgs/msg/Odometry",
+    "map": "autoronto_msgs/msg/LaneletMapBin",
+    "tf": "tf2_msgs/msg/TFMessage",
+    "tf_static": "tf2_msgs/msg/TFMessage"
+  },
+  "grouping": {
+    "policy": "collection_date",
+    "overrides": {},
+    "note": "Conservative provisional groups only. Review sessions and repeated encounters before creating splits."
+  },
+  "estimates": {
+    "observed_steps": 50,
+    "future_steps": 60,
+    "dt_s": 0.1,
+    "origin_stride_s": 0.5,
+    "max_gap_s": 0.25,
+    "max_speed_mps": 80.0,
+    "jump_floor_m": 5.0
+  }
+}

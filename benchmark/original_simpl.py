@@ -17,6 +17,10 @@ from .runner import ROOT, file_hash, validate_prediction
 from .history_ablation import HistoryWindow, apply_history_window
 from .map_ablation import MapFeatures, apply_map_features
 from .context_ablation import ContextLimits, apply_context_limits
+from .autoware_map import apply_autoware_map, construction_settings
+from .token_padding import TokenPadding, apply_token_padding
+from .history_encoding import apply_history_encoding
+from .project_paths import model_settings
 
 PINNED_COMMIT = "2a33314c92f42feee2b1b1b863f394672cd23eca"
 COMPATIBILITY_PATCHES = {
@@ -95,13 +99,24 @@ def observed_scenario(payload):
 
 
 class OriginalSimplPredictor:
-    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None, context_limits=None):
+    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None, context_limits=None, map_construction=None, token_padding=None, history_encoding=None):
         import torch
-        settings = settings or json.loads((ROOT / "config/original_model.json").read_text())
+        settings = model_settings(settings or json.loads((ROOT / "config/original_model.json").read_text()))
         self.history_window = HistoryWindow(settings.get("history_steps", 48) if history_steps is None else history_steps)
         self.map_feature_spec = MapFeatures(settings.get("map_features", "full") if map_features is None else map_features)
         self.context_limits = ContextLimits(**(settings.get("context_limits", {}) if context_limits is None else context_limits))
-        self.settings = dict(settings, context_limits={k: getattr(self.context_limits, k) for k in ContextLimits.__dataclass_fields__}, history_steps=self.history_window.steps, map_features=self.map_feature_spec.mode,
+        self.map_construction = settings.get("map_construction", "native") if map_construction is None else map_construction
+        if self.map_construction not in {"native", "autoware"}:
+            raise ValueError("map_construction must be native or autoware")
+        if self.map_construction == "autoware" and self.map_feature_spec.mode != "geometry-only":
+            raise ValueError("Autoware map construction requires --map-features geometry-only")
+        self.map_construction_settings = construction_settings() if self.map_construction == "autoware" else None
+        self.token_padding_spec = TokenPadding(settings.get("token_padding", "none") if token_padding is None else token_padding,
+                                               settings.get("padding_actor_capacity", 50), settings.get("padding_map_capacity", 300))
+        self.history_encoding = settings.get("history_encoding", "native") if history_encoding is None else history_encoding
+        if self.history_encoding not in {"native", "autoware"}:
+            raise ValueError("history_encoding must be native or autoware")
+        self.settings = dict(settings, history_encoding=self.history_encoding, token_padding=self.token_padding_spec.mode, token_padding_policy=self.token_padding_spec.to_dict(), map_construction=self.map_construction, map_construction_settings=self.map_construction_settings, context_limits={k: getattr(self.context_limits, k) for k in ContextLimits.__dataclass_fields__}, history_steps=self.history_window.steps, map_features=self.map_feature_spec.mode,
                              history_ablation=not self.history_window.native)
         self.upstream = Path(settings["upstream"])
         self.provenance = source_manifest(self.upstream)
@@ -145,17 +160,26 @@ class OriginalSimplPredictor:
             dataframe.to_pickle(feature_dir / "scenario.pkl")
             with redirect_stdout(io.StringIO()):
                 dataset = self.dataset_class(str(feature_dir), mode="test", obs_len=50, pred_len=60, aug=False)
-                sample, context_metadata = apply_context_limits(dataset[0], self.context_limits)
+                sample = dataset[0]
+                construction_metadata = {"mode": "native"}
+                if self.map_construction == "autoware":
+                    sample, construction_metadata = apply_autoware_map(sample, payload, dataset, self.map_construction_settings)
+                sample, context_metadata = apply_context_limits(sample, self.context_limits)
                 sample, history_metadata = apply_history_window(sample, self.history_window)
                 batch = dataset.collate_fn([sample])
                 batch["HISTORY_ABLATION"] = history_metadata
                 batch["CONTEXT_ABLATION"] = context_metadata
+                batch["MAP_CONSTRUCTION"] = construction_metadata
         if sample["TRAJS"]["TRAJS_TID"][0] != payload["target_track_id"]:
             raise ValueError("Upstream focal actor does not match requested target")
         if tuple(batch["ACTORS"].shape[1:]) != (14, 48) or tuple(batch["LANES"].shape[1:]) != (10, 16):
             raise ValueError("Unexpected upstream feature shapes")
         batch, map_metadata = apply_map_features(batch, self.map_feature_spec)
         batch["MAP_FEATURE_ABLATION"] = map_metadata
+        batch, encoding_metadata = apply_history_encoding(batch, payload, self.history_window, self.history_encoding)
+        batch["HISTORY_ENCODING"] = encoding_metadata
+        batch, padding_metadata = apply_token_padding(batch, self.token_padding_spec)
+        batch["TOKEN_PADDING"] = padding_metadata
         return batch
 
     def predict(self, payload):
@@ -189,6 +213,9 @@ class OriginalSimplPredictor:
                             "observed_steps": 50, "encoder_steps": 48, "encoder_history_span_s": 4.7,
                             "history_ablation": batch["HISTORY_ABLATION"],
                             "context_ablation": batch["CONTEXT_ABLATION"],
+                            "history_encoding": batch["HISTORY_ENCODING"],
+                            "token_padding": batch["TOKEN_PADDING"],
+                            "map_construction": batch["MAP_CONSTRUCTION"],
                             "map_features": self.map_feature_spec.mode,
                             "map_feature_ablation": batch["MAP_FEATURE_ABLATION"],
                             "preprocess_ms": (prepared - started) * 1000,

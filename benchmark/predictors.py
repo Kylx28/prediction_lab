@@ -72,15 +72,19 @@ def scenario_from_dict(value):
 class OriginalPredictorAdapter:
     name = "simpl_original"
 
-    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None, context_limits=None):
+    def __init__(self, settings=None, device="cuda", history_steps=None, map_features=None, context_limits=None, map_construction=None, token_padding=None, history_encoding=None):
         from .original_simpl import OriginalSimplPredictor
-        self.engine = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits)
+        self.engine = OriginalSimplPredictor(settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits, map_construction=map_construction, token_padding=token_padding, history_encoding=history_encoding)
         self.provenance = {
             "predictor": self.name, "backend": "pytorch", "persistent_model": True,
             "model_settings": self.engine.settings, "upstream": self.engine.provenance,
             "history_ablation": self.engine.history_window.to_dict(),
             "context_ablation": self.engine.context_limits.to_dict(),
             "map_feature_ablation": self.engine.map_feature_spec.to_dict(),
+            "history_encoding": self.engine.history_encoding,
+            "token_padding": self.engine.token_padding_spec.to_dict(),
+            "map_construction": self.engine.map_construction,
+            "map_construction_settings": self.engine.map_construction_settings,
             "adapter_sha256": file_hash(ROOT / "benchmark/original_simpl.py"),
             "interface_sha256": file_hash(Path(__file__)), "device": str(self.engine.device),
         }
@@ -127,9 +131,15 @@ class ExecutablePredictorAdapter:
         return result
 
 
-def create_predictor(name, *, config=None, original_settings=None, device="cuda", timeout=120, history_steps=None, map_features=None, context_limits=None):
+def create_predictor(name, *, config=None, original_settings=None, device="cuda", timeout=120, history_steps=None, map_features=None, context_limits=None, map_construction=None, token_padding=None, history_encoding=None):
     if name == "simpl_original":
-        return OriginalPredictorAdapter(original_settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits)
+        return OriginalPredictorAdapter(original_settings, device, history_steps=history_steps, map_features=map_features, context_limits=context_limits, map_construction=map_construction, token_padding=token_padding, history_encoding=history_encoding)
+    if history_encoding is not None:
+        raise ValueError("history_encoding applies to simpl_original only")
+    if token_padding is not None:
+        raise ValueError("token_padding applies to simpl_original only")
+    if map_construction is not None:
+        raise ValueError("map_construction applies to simpl_original only")
     if context_limits is not None:
         raise ValueError("context_limits applies to simpl_original only")
     if map_features is not None:

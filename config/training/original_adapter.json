@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "dataset": "datasets/manual_scenes_v1",
+  "model_config": "config/original_model.json",
+  "reader_config": "config/training/manual_reader.json",
+  "device": "cpu",
+  "trainable_mode": "score_head",
+  "output": "reports/original_training_adapter/validation.json",
+  "samples_per_bag": 1,
+  "smoke_learning_rate": 0.0001
+}

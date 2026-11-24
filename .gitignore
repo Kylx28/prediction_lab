@@ -6,3 +6,13 @@ build/
 
 .venv-original/
 external/
+
+# Generated fine-tuning datasets and weights stay outside Git.
+datasets/
+checkpoints/
+training_runs/
+.venv-training/
+
+# Reader audits include generated tracker position streams and input snapshots.
+reports/manual_reader*/
+reports/manual_reader*.log
