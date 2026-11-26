@@ -17,11 +17,14 @@ class ReaderConfigurationTests(unittest.TestCase):
         config=load_config()
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("2026-10-28_manual_driving_0","2026-10-28_manual_driving_15",
-                         "2026-10-28_manual_driving_28","2026-10-18_car_overtake"):
-                folder=Path(tmp)/name;folder.mkdir();(folder/(name+'.mcap')).touch()
+                         "2026-10-28_manual_driving_28","2026-10-28_manual_driving_38",
+                         "2026-10-28_manual_driving_30",
+                         "2026-10-28_manual_driving_47","2026-10-28_manual_driving_55",
+                         "2026-10-18_car_overtake"):
+                (Path(tmp)/(name+'.mcap')).touch()
             config['bag_root']=tmp
             selected=selected_bags(config)
-            self.assertEqual(len(selected),3)
+            self.assertEqual(len(selected),4)
             self.assertTrue(all('manual_driving' in entry['bag_id'] for entry in selected))
 
     def test_invalid_config_rejected(self):
@@ -29,6 +32,12 @@ class ReaderConfigurationTests(unittest.TestCase):
                           ('max_scene_tokens',1),('odometry_twist_in_child_frame','true')]:
             config=load_config();config[key]=value
             with self.assertRaises(ValueError):validate_config(config)
+
+    def test_audit_sampling_cannot_reduce_or_duplicate_requested_checks(self):
+        from scripts.audit_manual_training_inputs import validate_schedule
+        self.assertEqual(validate_schedule([.1,.3,.5],3),[.1,.3,.5])
+        for fractions in ([.1,.3],[.1,.1,.5],[.3,.1,.5],[0.,.3,1.],[float('nan'),.3,.5]):
+            with self.assertRaises(ValueError):validate_schedule(fractions,3)
 
     def test_map_cache_alias_does_not_change_input_identity(self):
         original={'actors':[{'x':1}],'map_geometry':{'lane_segments':{}},'map_cache_source':{'extra':1}}

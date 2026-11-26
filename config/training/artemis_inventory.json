@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "bag_root": "../data/rosbags",
-  "output": "reports/training_inventory/inventory.json",
+  "bag_root": "../data/rosbags/2026-10-28_manual_driving_full",
+  "output": "reports/training_inventory_full/inventory.json",
   "scan_mode": "sample",
   "max_tracking_messages": 500,
   "hash_mode": "sampled",

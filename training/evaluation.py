@@ -24,7 +24,7 @@ def batches(scenes,batch_size):
 
 
 class Metrics:
-    def __init__(self,horizons=(1.,3.,5.,6.),miss_threshold_m=2.):
+    def __init__(self,horizons=(6.,),miss_threshold_m=2.):
         if not horizons or any(not math.isfinite(h) or not 0<h<=6 or abs(h*10-round(h*10))>1e-8 for h in horizons):
             raise ValueError('Evaluation horizons must lie on the 0.1s grid')
         if not math.isfinite(miss_threshold_m) or miss_threshold_m<=0:raise ValueError('Invalid miss threshold')

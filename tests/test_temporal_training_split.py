@@ -40,5 +40,36 @@ class TemporalSplitTests(unittest.TestCase):
         self.plan['reviewed']=False
         self.assertFalse(split_readiness(self.plan,{'train':2,'val':1})['training_ready'])
 
+    def test_test_partition_must_also_respect_temporal_buffer(self):
+        self.plan['groups']['final']=dict(bag_patterns=['bag4'],split='test')
+        assigned=assign_bags(['bag0','bag2','bag4'],self.plan)
+        rows=self.rows+[dict(bag_id='bag4',**assigned['bag4'],history_start_ns=350_000_000_000,
+                            future_end_ns=450_000_000_000)]
+        with self.assertRaisesRegex(ValueError,'buffer'):validate_membership(rows,assigned,self.plan)
+        rows[-1]['history_start_ns']=405_000_000_000
+        checks=validate_membership(rows,assigned,self.plan)
+        self.assertEqual(checks['observed_window_gaps_s']['val_to_test'],105.)
+
+    def test_full_collection_is_default_with_disjoint_holdouts(self):
+        import json
+        from benchmark.project_paths import project_path
+        from training.data.bag_reader import load_config
+        from training.data.scene_builder import load_scene_config
+        from training.runner import load_training_config
+        reader=load_config();scenes=load_scene_config();training=load_training_config()
+        plan=json.loads(project_path(scenes['split_plan']).read_text())
+        self.assertTrue(reader['bag_root'].endswith('2026-10-28_manual_driving_full'))
+        self.assertEqual(training['dataset'],scenes['output'])
+        self.assertEqual(reader['output']+'/summary.json',scenes['reader_audit'])
+        assignments=assign_bags(reader['bag_patterns'],plan)
+        actual={split:{int(bag.rsplit('_',1)[1]) for bag,value in assignments.items() if value['split']==split}
+                for split in ('train','val','test')}
+        self.assertEqual(actual,{'train':set(range(38))-{30},'val':set(range(39,47)),'test':set(range(48,56))})
+        self.assertEqual(len(assignments),53)
+        self.assertEqual({int(b['bag_id'].rsplit('_',1)[1]) for b in plan['excluded_bags']},{30,38,47})
+        missing_map=next(b for b in plan['excluded_bags'] if b['bag_id'].endswith('_30'))
+        self.assertEqual(missing_map['reason'],'no_supported_nondegenerate_local_map')
+        self.assertEqual(plan['validation_scope'],'same_drive_temporal_holdout')
+
 
 if __name__=='__main__':unittest.main()

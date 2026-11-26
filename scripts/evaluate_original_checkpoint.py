@@ -25,6 +25,8 @@ def main():
     parser.add_argument('--checkpoint',type=Path,help='Omit for the frozen original baseline')
     parser.add_argument('--device',choices=('cpu','cuda'))
     parser.add_argument('--output',required=True)
+    parser.add_argument('--horizons-s',type=float,nargs='+',default=[6.0],
+                        help='Metric horizons in seconds (default: 6), including for historical checkpoints')
     parser.add_argument('--smoke-inspection',action='store_true',help='Explicitly allow unreviewed data/smoke weights; results are development diagnostics only')
     parser.add_argument('--max-scenes',type=int,help='Bound development inspection only; normal evaluation always covers the complete partition')
     args=parser.parse_args();config=load_training_config(args.config)
@@ -48,11 +50,11 @@ def main():
     collator=OriginalSceneCollator(adapter.helper,reader_config=dataset.manifest['reader_config'],upstream=adapter.settings['upstream'])
     scenes=islice(dataset,args.max_scenes) if args.max_scenes is not None else dataset
     report=evaluate(adapter,scenes,collator,RankingLoss(config['loss']),batch_size=config['batch_size'],
-        horizons=config['evaluation']['horizons_s'],miss_threshold_m=config['evaluation']['miss_threshold_m'])
+        horizons=args.horizons_s,miss_threshold_m=config['evaluation']['miss_threshold_m'])
     report.update(dataset_id=dataset.manifest['dataset_id'],dataset_manifest_sha256=file_hash(dataset.root/'manifest.json'),
                   split=args.split,checkpoint=str(args.checkpoint) if args.checkpoint else 'original_pretrained',
                   checkpoint_sha256=file_hash(args.checkpoint) if args.checkpoint else adapter.settings['checkpoint_sha256'],
-                  development_inspection=args.smoke_inspection,scene_limit=args.max_scenes,config=config,
+                  evaluation_horizons_s=args.horizons_s,development_inspection=args.smoke_inspection,scene_limit=args.max_scenes,config=config,
                   validation_scope=dataset.manifest.get('validation_scope','independent_sessions'),
                   independent_validation=not args.smoke_inspection and dataset.manifest.get('independent_validation',True))
     write_json(output,report);print(f'Saved {output}')

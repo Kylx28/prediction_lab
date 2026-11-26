@@ -80,16 +80,16 @@ class EvaluationTests(unittest.TestCase):
         batch['TRAINING_META']=[{'bag_id':'toy'}]
         metric=Metrics();metric.update(output,batch)
         report={'metrics':metric.report()}
-        key=selection_key(report,dict(horizon_s=5.,metrics=['miss_rate','mean_fde_m','mean_ade_m']))
+        key=selection_key(report,dict(horizon_s=6.,metrics=['miss_rate','mean_fde_m','mean_ade_m']))
         self.assertEqual(key,(1.,3.,3.))
-        row=next(r for r in report['metrics'] if r['scope']=='all' and r['class_id']=='all' and r['motion']=='all' and r['horizon_s']==5.)
+        row=next(r for r in report['metrics'] if r['scope']=='all' and r['class_id']=='all' and r['motion']=='all' and r['horizon_s']==6.)
         self.assertEqual(row['mean_min_fde_m'],0.);self.assertEqual(row['top1_misses_recovered'],1.)
 
     def test_partial_targets_do_not_get_reported_as_complete_horizons(self):
         output,batch=loss_case(valid_steps=30)
         batch['SUPERVISION_META']=[{'0':dict(class_id='car',motion='moving')}]
         batch['TRAINING_META']=[{'bag_id':'toy'}]
-        metrics=Metrics();metrics.update(output,batch)
+        metrics=Metrics(horizons=(1.,3.,5.,6.));metrics.update(output,batch)
         self.assertEqual({r['horizon_s'] for r in metrics.report()},{1.,3.})
 
     def test_bounded_shuffle_is_reproducible_and_preserves_examples(self):

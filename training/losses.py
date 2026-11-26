@@ -9,7 +9,7 @@ import torch.nn.functional as F
 @dataclass(frozen=True)
 class RankingLossConfig:
     objective: str = 'soft_error_ce'
-    horizon_s: float = 5.
+    horizon_s: float = 6.
     ade_weight: float = .5
     fde_weight: float = .5
     temperature_m: float = 1.

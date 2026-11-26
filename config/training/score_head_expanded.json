@@ -2,7 +2,7 @@
   "schema_version": 1,
   "dataset": "datasets/manual_scenes_expanded_v1",
   "model_config": "config/original_model.json",
-  "output": "training_runs/original_score_head_expanded_v1",
+  "output": "training_runs/original_score_head_expanded_6s_v1",
   "device": "cuda",
   "seed": 0,
   "epochs": 20,
@@ -18,7 +18,7 @@
   },
   "loss": {
     "objective": "soft_error_ce",
-    "horizon_s": 5.0,
+    "horizon_s": 6.0,
     "ade_weight": 0.5,
     "fde_weight": 0.5,
     "temperature_m": 1.0,
@@ -26,15 +26,12 @@
   },
   "evaluation": {
     "horizons_s": [
-      1.0,
-      3.0,
-      5.0,
       6.0
     ],
     "miss_threshold_m": 2.0
   },
   "selection": {
-    "horizon_s": 5.0,
+    "horizon_s": 6.0,
     "metrics": [
       "miss_rate",
       "mean_fde_m",

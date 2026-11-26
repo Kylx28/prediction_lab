@@ -1,0 +1,99 @@
+{
+  "schema_version": 2,
+  "experiment_type": "joint_adaptation",
+  "dataset": "datasets/manual_scenes_full_v1",
+  "model_config": "config/original_model.json",
+  "output": "training_runs/original_joint_lora_r4_6s_v1",
+  "device": "cuda",
+  "seed": 0,
+  "epochs": 20,
+  "batch_size": 2,
+  "shuffle_buffer": 64,
+  "gradient_clip_norm": 1.0,
+  "early_stopping_patience": 5,
+  "scheduler": {
+    "factor": 0.5,
+    "patience": 2
+  },
+  "adaptation": {
+    "mode": "lora_joint",
+    "initialization": "original_pretrained",
+    "freeze_unlisted_parameters": true,
+    "frozen_modules_eval": true,
+    "score_head": "pred_net.cls",
+    "regression_head": "pred_net.reg.6",
+    "lora": {
+      "rank": 4,
+      "alpha": 8.0,
+      "dropout": 0.0,
+      "initialization": "zero_update",
+      "freeze_base": true,
+      "projections": [
+        "q",
+        "v"
+      ],
+      "target_modules": [
+        "fusion_net.fuse_scene.fusion.0.multihead_attn",
+        "fusion_net.fuse_scene.fusion.1.multihead_attn",
+        "fusion_net.fuse_scene.fusion.2.multihead_attn",
+        "fusion_net.fuse_scene.fusion.3.multihead_attn"
+      ]
+    }
+  },
+  "optimizer": {
+    "name": "adamw",
+    "weight_decay": 0.0001,
+    "learning_rates": {
+      "lora": 1e-05,
+      "score_head": 0.0001,
+      "regression_head": 1e-05
+    }
+  },
+  "loss": {
+    "scoring": {
+      "objective": "hard_best_ce",
+      "coefficient": 1.0,
+      "horizon_s": 6.0,
+      "ade_weight": 0.5,
+      "fde_weight": 0.5,
+      "require_complete_horizon": true
+    },
+    "regression": {
+      "objective": "winner_smooth_l1",
+      "coefficient": 1.0,
+      "horizon_s": 6.0,
+      "beta_m": 1.0,
+      "winner_source": "scoring_cost",
+      "detach_winner": true,
+      "require_complete_horizon": true
+    },
+    "preservation": {
+      "enabled": false,
+      "objective": "smooth_l1",
+      "coefficient": 0.0,
+      "horizon_s": 6.0,
+      "beta_m": 1.0,
+      "teacher": "original_pretrained",
+      "mode_matching": "native_index",
+      "detach_teacher": true
+    }
+  },
+  "evaluation": {
+    "horizons_s": [
+      6.0
+    ],
+    "miss_threshold_m": 2.0
+  },
+  "selection": {
+    "horizon_s": 6.0,
+    "metrics": [
+      "miss_rate",
+      "mean_fde_m",
+      "mean_ade_m"
+    ]
+  },
+  "smoke": {
+    "scenes": 6,
+    "epochs": 2
+  }
+}
