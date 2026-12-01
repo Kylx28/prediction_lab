@@ -6,6 +6,7 @@ imports are deferred so discovery and statistics can be tested without ROS.
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from fnmatch import fnmatch
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -172,9 +173,49 @@ def _bound_widening(recorded, installed):
     return False
 
 
-def schema_check(definition, topic_type, resolve_message):
-    if definition is None or definition.encoding != "ros2msg":
-        return dict(status="unverified", reason="No ros2msg embedded schema available")
+@lru_cache(maxsize=16)
+def _reference_schemas(path,size,mtime_ns):
+    """Trust definitions only when tied to the SAME recorded RIHS hash."""
+    import rosbag2_py
+    reader=rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=path,storage_id='mcap'),rosbag2_py.ConverterOptions('',''))
+    definitions={d.topic_type:d for d in reader.get_all_message_definitions() if d.encoding=='ros2msg' and d.encoded_message_definition}
+    result={}
+    for topic in reader.get_all_topics_and_types():
+        if topic.type in definitions and topic.type_description_hash:
+            result[topic.type,str(topic.type_description_hash)]=definitions[topic.type]
+    return result,fingerprint(path,'full')['sha256']
+
+
+def _installed_type_hash(topic_type):
+    from ament_index_python.packages import get_package_share_directory
+    package,kind,name=topic_type.split('/')
+    path=Path(get_package_share_directory(package))/kind/(name+'.json')
+    value=json.loads(path.read_text())
+    return next(h['hash_string'] for h in value['type_hashes'] if h['type_name']==topic_type),str(path)
+
+
+def schema_check(definition, topic_type, resolve_message, *, recorded_hash=None, reference_bags=()):
+    if definition is None or definition.encoding != "ros2msg" or not definition.encoded_message_definition:
+        if recorded_hash and re.fullmatch(r'RIHS01_[0-9a-f]{64}',str(recorded_hash)) and str(recorded_hash)!='RIHS01_'+'0'*64:
+            try:
+                installed,path=_installed_type_hash(topic_type)
+                if installed==str(recorded_hash):
+                    resolve_message(topic_type)
+                    return dict(status='type_hash_match',recorded_hash=str(recorded_hash),installed_hash=installed,
+                                installed_type_description=path,note='Exact recursive RIHS schema hash match; no guessed deserialization')
+            except (ImportError,LookupError,OSError,ValueError,KeyError,StopIteration):
+                pass
+            for candidate in reference_bags:
+                path=project_path(candidate).resolve(strict=True);stat=path.stat()
+                schemas,sha=_reference_schemas(str(path),stat.st_size,stat.st_mtime_ns)
+                historical=schemas.get((topic_type,str(recorded_hash)))
+                if historical is not None:
+                    checked=schema_check(historical,topic_type,resolve_message)
+                    checked.update(recorded_hash=str(recorded_hash),schema_reference_bag=str(path),schema_reference_sha256=sha,
+                        schema_reference_policy='Embedded definition from an explicitly configured bag with an identical recorded recursive type hash')
+                    return checked
+        return dict(status="unverified", reason="No verified embedded definition or exact type-hash schema reference",recorded_hash=str(recorded_hash or ''))
     mismatches, widened_bounds = [], []
     for name, recorded in definition_fields(definition.encoded_message_definition, topic_type).items():
         try:
@@ -298,10 +339,11 @@ def scan_tracking(entry, selected, metadata, config):
                 rosbag2_py.ConverterOptions("", ""))
     definitions = {d.topic_type: d for d in reader.get_all_message_definitions()}
     topics = {t["name"]: t for t in metadata["topics"]}
-    schemas = {role: schema_check(definitions.get(topics[name]["type"]), topics[name]["type"], get_message)
+    schemas = {role: schema_check(definitions.get(topics[name]["type"]), topics[name]["type"], get_message,
+                        recorded_hash=topics[name].get("type_hash"),reference_bags=config.get("schema_reference_bags",[]))
                for role,name in selected.items() if name}
     tracking = selected["tracking"]
-    compatible = {"field_layout_match", "compatible_bound_widening"}
+    compatible = {"field_layout_match", "compatible_bound_widening", "type_hash_match"}
     if not tracking or schemas["tracking"]["status"] not in compatible:
         return dict(status="tracking_not_decodable", schemas=schemas)
     if config["scan_mode"] == "metadata":
@@ -363,7 +405,7 @@ def inspect_bag(entry, config):
         result.update(selected_topics=selected, blockers=reasons)
         result["tracking_scan"] = scan_tracking(entry,selected,metadata,config)
         for role, check in result["tracking_scan"]["schemas"].items():
-            if check["status"] not in {"field_layout_match", "compatible_bound_widening"}:
+            if check["status"] not in {"field_layout_match", "compatible_bound_widening", "type_hash_match"}:
                 reasons.append(f"{role}_schema_{check['status']}")
         if result["tracking_scan"]["status"] in {"decode_errors", "tracking_not_decodable"}:
             reasons.append(result["tracking_scan"]["status"])

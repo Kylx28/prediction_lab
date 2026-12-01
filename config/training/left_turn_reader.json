@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "bag_root": "../data/rosbags/autoronto_left_turns",
+  "bag_patterns": [
+    "2026-11-05_*",
+    "2026-11-21_dufferin*"
+  ],
+  "ros_package": "../artemis_ws/src/artemis/prediction_simpl",
+  "output": "reports/left_turn_reader_v1",
+  "working_frame": "odom",
+  "topics": {
+    "tracking": "/tracking/objects",
+    "odometry": "/odom",
+    "map": "/map/local",
+    "tf": "/tf",
+    "tf_static": "/tf_static"
+  },
+  "history": {
+    "max_gap_ns": 250000000,
+    "hold_ns": 100000000,
+    "retention_ns": 6000000000,
+    "stale_ns": 2000000000,
+    "reuse_gap_ns": 1000000000,
+    "rewind_ns": 500000000,
+    "max_samples": 512,
+    "max_tracks": 512,
+    "timestamp_tolerance_ns": 1000
+  },
+  "odometry_twist_in_child_frame": true,
+  "map_cache_size": 2,
+  "max_map_payload_bytes": 134217728,
+  "map_radius_m": 150.0,
+  "max_scene_tokens": 512,
+  "predict_all_supported_tracks": true,
+  "target_track_id": -1,
+  "origin_stride_ns": 500000000,
+  "parity_features_per_bag": 3,
+  "schema_reference_bags": [
+    "../data/rosbags/2026-10-28_manual_driving_full/2026-10-28_manual_driving_48.mcap"
+  ]
+}

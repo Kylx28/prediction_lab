@@ -86,7 +86,10 @@ class JointLoss:
             score_keep=train & valid[:,:score_steps].all(-1)
             reg_keep=score_keep & valid[:,:reg_steps].all(-1)
             preserve_keep=train & valid[:,:preserve_steps].all(-1) if preservation['enabled'] else torch.zeros_like(train)
-            active=score_keep|reg_keep|preserve_keep
+            top1=self.config.get('top1')
+            top_steps=self.steps.get('top1',60)
+            top_keep=train & valid[:,:top_steps].all(-1) if top1 and top1['enabled'] else torch.zeros_like(train)
+            active=score_keep|reg_keep|preserve_keep|top_keep
             _finite(weights[active],'supervised weights')
             if bool((weights[active]<=0).any()):raise ValueError('Supervised weights must be positive')
             winner=torch.full((n,),-1,device=device,dtype=torch.long)
@@ -115,6 +118,19 @@ class JointLoss:
                 _finite(target_reg,'valid regression targets')
                 per_actor=_smooth_per_actor(selected,target_reg,valid[reg_keep,:reg_steps],regression['beta_m'])
                 accumulate('regression',per_actor,weights[reg_keep])
+
+            if bool(top_keep.any()):
+                # Match evaluation's highest-probability choice. Argmax has no
+                # gradient; CE still trains the scorer toward the best path.
+                score=logits[top_keep];_finite(score,'top1 selection logits')
+                chosen=score.detach().argmax(-1)
+                prediction=paths[top_keep,:,:top_steps]
+                selected=prediction[torch.arange(len(prediction),device=device),chosen]
+                reference=target[top_keep,:top_steps]
+                _finite(selected,'selected top1 paths');_finite(reference,'top1 targets')
+                error=torch.linalg.vector_norm(selected-reference,dim=-1)
+                per_actor=(top1['ade_weight']*error.mean(-1)+top1['fde_weight']*error[:,-1])/(top1['ade_weight']+top1['fde_weight'])
+                accumulate('top1',per_actor,weights[top_keep])
 
             if bool(preserve_keep.any()):
                 if teacher_output is None:raise ValueError('Enabled preservation requires frozen teacher output')

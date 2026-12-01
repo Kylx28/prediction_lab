@@ -19,7 +19,7 @@
     "2026-10-28_manual_driving_15/2026-10-28_manual_driving_15",
     "2026-10-28_manual_driving_28/2026-10-28_manual_driving_28"
   ],
-  "ros_package": "../artemis_ws/src/artemis/prediction/simpl_original",
+  "ros_package": "../artemis_ws/src/artemis/prediction_simpl",
   "output": "reports/manual_reader_expanded_v1",
   "working_frame": "odom",
   "topics": {

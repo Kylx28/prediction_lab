@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "reviewed": true,
+  "review_notes": "Separate collection dates stay together: November 21 tracked clips train; November 5 clips validate. Recorded timestamps confirm nonoverlapping days; repeated roads/physical locations may recur. No internal final-test partition with only two date groups; reserve a third independent collection for final testing. The traffic_lights_map clip has no tracking topic and is excluded. Raw recordings are unchanged.",
+  "validation_scope": "independent_sessions",
+  "collection_id": "autoronto_left_turns_v1",
+  "excluded_bags": [
+    {
+      "bag_id": "2026-11-21_traffic_lights_map_utias_left_0",
+      "reason": "missing_tracking_topic"
+    }
+  ],
+  "groups": {
+    "left_turn_2026_11_21": {
+      "bag_patterns": [
+        "2026-11-21_dufferin*"
+      ],
+      "split": "train"
+    },
+    "left_turn_2026_11_05": {
+      "bag_patterns": [
+        "2026-11-05_*"
+      ],
+      "split": "val"
+    }
+  }
+}

@@ -65,7 +65,8 @@ def train_joint_epoch(adapter,scenes,collator,optimizer,loss_fn,config,*,teacher
             if show_progress:
                 report=totals.report()
                 bar.set_postfix(loss=f'{report["loss"]:.4f}',cls=f'{report["ranking_loss"] or 0:.4f}',
-                    reg=f'{report["loss_components"]["regression"]["loss"] or 0:.4f}',refresh=False)
+                    reg=f'{report["loss_components"]["regression"]["loss"] or 0:.4f}',
+                    **({"top1":f'{report["loss_components"]["top1"]["loss"] or 0:.4f}'} if "top1" in report["loss_components"] else {}),refresh=False)
             if not stats['has_supervision']:skipped+=1;continue
             loss.backward()
             for name,p in adapter.model.named_parameters():
@@ -84,7 +85,7 @@ def _identity(config,dataset,root,smoke,model_config):
     for name in ('output','epochs'):protocol.pop(name)
     protocol['smoke'].pop('epochs')
     files=['training/joint_runner.py','training/joint_checkpoints.py','training/joint_evaluation.py',
-        'training/joint_losses.py','training/joint_config.py','training/models/joint.py','training/models/lora.py',
+        'training/joint_losses.py','training/source_relocation.py','training/joint_config.py','training/models/joint.py','training/models/lora.py',
         'training/models/original.py','training/losses.py','training/evaluation.py','training/checkpoints.py',
         'training/runner.py','training/data/torch_dataset.py','training/data/scene_dataset.py',
         'training/data/targets.py','scripts/train_joint_simpl.py']
@@ -107,11 +108,22 @@ def run_joint_training(config,*,smoke=False,resume=None,adapter_factory=JointOri
     model_config=model_settings(json.loads(project_path(config['model_config']).read_text()))
     identity=_identity(config,dataset,root,smoke,model_config);signature=digest(identity)
     restored=load_joint_checkpoint(resume) if resume else None
-    if restored and (restored['artifact_kind']!='resume' or restored['signature']!=signature):
+    previous=json.loads((output/'run.json').read_text()) if (output/'run.json').exists() else None
+    relocation=None
+    if restored and restored['signature']!=signature and previous:
+        from .source_relocation import equivalent_relocated_identity
+        candidates=[dict(identity=previous['identity'],signature=previous['signature'])]
+        if previous.get('relocation'):candidates.append(previous['relocation']['source'])
+        for candidate in candidates:
+            if (candidate['signature']==restored['signature'] and digest(candidate['identity'])==candidate['signature']
+                    and equivalent_relocated_identity(candidate['identity'],identity)):
+                relocation=dict(source=candidate,destination_signature=signature,
+                    note='Only ROS package source paths and the pinned relocation-validation code changed; training math/data/state unchanged')
+                break
+    if restored and (restored['artifact_kind']!='resume' or (restored['signature']!=signature and relocation is None)):
         raise ValueError('Resume requires joint last.pt with identical data, objective, adaptation, seed, device and code')
-    if (output/'run.json').exists():
-        previous=json.loads((output/'run.json').read_text())
-        if previous['signature']!=signature:raise ValueError('Output belongs to a different joint run')
+    if previous and previous['signature']!=signature and relocation is None:
+        raise ValueError('Output belongs to a different joint run')
     epochs=config['smoke']['epochs'] if smoke else config['epochs']
     if restored and epochs<restored['epoch']:raise ValueError('Requested epoch limit precedes the resumed checkpoint')
     output.mkdir(parents=True,exist_ok=True)
@@ -119,6 +131,7 @@ def run_joint_training(config,*,smoke=False,resume=None,adapter_factory=JointOri
         independent_validation=not smoke and dataset.get('independent_validation',True),
         validation_scope=dataset.get('validation_scope','independent_sessions'),
         started_utc=datetime.now(timezone.utc).isoformat())
+    if relocation is not None:metadata['relocation']=relocation
     write_json(output/'run.json',dict(status='running',**metadata))
     try:
         seed_all(config['seed'])
@@ -206,7 +219,9 @@ def run_joint_training(config,*,smoke=False,resume=None,adapter_factory=JointOri
                 **({'smoke_in_sample_debug':validation} if smoke else {'validation':validation,'new_best':improved})))
             save_last()
             progress(f'Epoch {epoch}: loss={training["loss"]:.6f}; cls={training["ranking_loss"]:.6f}; '
-                f'reg={training["loss_components"]["regression"]["loss"] or 0:.6f}; steps={training["optimizer_steps"]}; '+
+                f'reg={training["loss_components"]["regression"]["loss"] or 0:.6f}; '+
+                (f'top1={training["loss_components"]["top1"]["loss"] or 0:.6f}; ' if 'top1' in training['loss_components'] else '')+
+                f'steps={training["optimizer_steps"]}; '+
                 ('smoke in-sample debug only' if smoke else f'validation selection={key}; best_epoch={best_epoch}'))
         check_frozen()
         if file_hash(adapter.settings['checkpoint'])!=adapter.settings['checkpoint_sha256']:

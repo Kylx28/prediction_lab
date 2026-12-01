@@ -18,6 +18,7 @@ from training.models.original import OriginalSceneCollator,TrainableOriginalSimp
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint',required=True,type=Path)
+    parser.add_argument('--dataset',type=Path,help='Evaluate on another prepared dataset without changing checkpoint settings')
     parser.add_argument('--split',choices=('train','val','test'),default='val')
     parser.add_argument('--device',choices=('cpu','cuda'),default='cpu')
     parser.add_argument('--output',required=True)
@@ -32,7 +33,7 @@ def main():
     checkpoint=load_joint_checkpoint(args.checkpoint)
     if checkpoint['smoke'] and not args.smoke_inspection:parser.error('Smoke weights require --smoke-inspection')
     config=checkpoint['config']
-    dataset=SceneDataset(project_path(config['dataset']),args.split,allow_unreviewed_for_smoke=args.smoke_inspection)
+    dataset=SceneDataset(project_path(args.dataset or config['dataset']),args.split,allow_unreviewed_for_smoke=args.smoke_inspection)
     adapter=restore_joint_adapter(checkpoint,device=args.device)
     teacher=None
     if config['loss']['preservation']['enabled']:
@@ -42,6 +43,7 @@ def main():
     report=evaluate_joint(adapter,rows,collator,JointLoss(config),teacher=teacher,batch_size=config['batch_size'],
         horizons=args.horizons_s,miss_threshold_m=config['evaluation']['miss_threshold_m'])
     report.update(dataset_id=dataset.manifest['dataset_id'],dataset_manifest_sha256=file_hash(dataset.root/'manifest.json'),
+        training_dataset=config['dataset'],dataset_root=str(dataset.root),
         checkpoint=str(args.checkpoint.resolve()),checkpoint_sha256=file_hash(args.checkpoint),split=args.split,
         evaluation_horizons_s=args.horizons_s,development_inspection=args.smoke_inspection,scene_limit=args.max_scenes,
         validation_scope=dataset.manifest.get('validation_scope','independent_sessions'),

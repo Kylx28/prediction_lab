@@ -60,7 +60,7 @@ def validate_joint_config(config):
     _number(optimizer['weight_decay'],'weight decay',positive=False)
     _keys(optimizer['learning_rates'],('lora','score_head','regression_head'),'optimizer learning rates')
     for name,value in optimizer['learning_rates'].items():_number(value,f'{name} learning rate')
-    loss=config['loss'];_keys(loss,('scoring','regression','preservation'),'joint loss')
+    loss=config['loss'];_keys(loss,('scoring','regression','preservation',*(['top1'] if 'top1' in loss else [])),'joint loss')
     scoring=loss['scoring'];regression=loss['regression'];preservation=loss['preservation']
     _keys(scoring,('objective','coefficient','horizon_s','ade_weight','fde_weight','require_complete_horizon'),'scoring loss')
     if scoring['objective']!='hard_best_ce':raise ValueError('Initial joint scoring objective must be hard_best_ce')
@@ -88,6 +88,20 @@ def validate_joint_config(config):
         raise ValueError('Preservation must cover the regression horizon')
     if config['selection']['horizon_s']!=scoring['horizon_s']:
         raise ValueError('Scoring and checkpoint-selection horizons must match')
+    if 'top1' in loss:
+        top1=loss['top1']
+        _keys(top1,('enabled','objective','coefficient','horizon_s','ade_weight','fde_weight',
+                    'detach_selection','require_complete_horizon'),'top1 loss')
+        if type(top1['enabled']) is not bool:raise ValueError('Top1 enabled must be boolean')
+        if top1['objective']!='ade_fde' or top1['detach_selection'] is not True or top1['require_complete_horizon'] is not True:
+            raise ValueError('Top1 requires ADE/FDE with detached argmax and complete targets')
+        _number(top1['coefficient'],'top1 coefficient',positive=False)
+        if top1['enabled']!=(top1['coefficient']>0):raise ValueError('Top1 enabled/coefficient disagree')
+        for key in ('ade_weight','fde_weight'):_number(top1[key],f'top1 {key}',positive=False)
+        if top1['ade_weight']+top1['fde_weight']<=0:raise ValueError('Top1 ADE/FDE weights must have positive sum')
+        _horizon(top1['horizon_s'],'top1 horizon')
+        if top1['enabled'] and top1['horizon_s']!=config['selection']['horizon_s']:
+            raise ValueError('Top1 and checkpoint-selection horizons must match')
     # Reuse existing validation for unchanged batching, metrics and stopping rules.
     # Schema 2 remains rejected by the scorer-only training entry point.
     from .runner import validate_config

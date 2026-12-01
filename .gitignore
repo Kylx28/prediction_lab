@@ -16,3 +16,5 @@ training_runs/
 # Reader audits include generated tracker position streams and input snapshots.
 reports/manual_reader*/
 reports/manual_reader*.log
+
+.venv-viz/

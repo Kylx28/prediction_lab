@@ -134,6 +134,46 @@ class JointRunnerTests(unittest.TestCase):
             loaded=restore_joint_adapter(load_joint_checkpoint(root/'resumed/best.pt'),adapter_factory=ToyJoint)
             self.assertFalse(loaded.training)
 
+    def test_top1_loss_training_checkpoint_and_exact_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);dataset(root/'data')
+            def configured(output,epochs):
+                cfg=self.config(root/'data',output,epochs)
+                cfg['loss']['top1']=dict(enabled=True,objective='ade_fde',coefficient=1.,horizon_s=6.,
+                    ade_weight=.5,fde_weight=.5,detach_selection=True,require_complete_horizon=True)
+                cfg['selection']['metrics']=['mean_ade_m','mean_fde_m','miss_rate']
+                return cfg
+            full=self.train(configured(root/'full',2))
+            self.train(configured(root/'resumed',1))
+            resumed=self.train(configured(root/'resumed',2),resume=root/'resumed/last.pt')
+            a=load_joint_checkpoint(root/'full/last.pt');b=load_joint_checkpoint(root/'resumed/last.pt')
+            for name in a['state_dict']:self.assertTrue(torch.equal(a['state_dict'][name],b['state_dict'][name]))
+            self.assertEqual(a['best_key'],b['best_key'])
+            self.assertIn('top1',resumed['best_validation']['loss_components'])
+            self.assertIn('top1',full['history'][0]['training']['loss_components'])
+    def test_resume_after_verified_package_relocation_matches_uninterrupted_training(self):
+        from training.checkpoints import save_checkpoint
+        from training.data.targets import digest
+        from training.source_relocation import BEFORE_RUNNER_SHA,NEW,OLD
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);dataset(root/'data')
+            self.train(self.config(root/'data',root/'full',2))
+            self.train(self.config(root/'data',root/'resumed',1))
+            record=json.loads((root/'resumed/run.json').read_text())
+            legacy=deepcopy(record['identity'])
+            code={k.replace(NEW,OLD):v for k,v in legacy['code_sha256'].items() if not k.endswith('/training/source_relocation.py')}
+            key=next(k for k in code if k.endswith('/training/joint_runner.py'))
+            code[key]=BEFORE_RUNNER_SHA;legacy['code_sha256']=code
+            record.update(identity=legacy,signature=digest(legacy))
+            (root/'resumed/run.json').write_text(json.dumps(record))
+            checkpoint=load_joint_checkpoint(root/'resumed/last.pt')
+            checkpoint['signature']=record['signature']
+            save_checkpoint(root/'resumed/last.pt',checkpoint)
+            self.train(self.config(root/'data',root/'resumed',2),resume=root/'resumed/last.pt')
+            full=load_joint_checkpoint(root/'full/last.pt');resumed=load_joint_checkpoint(root/'resumed/last.pt')
+            self.assertEqual(full['signature'],resumed['signature'])
+            for name in full['state_dict']:self.assertTrue(torch.equal(full['state_dict'][name],resumed['state_dict'][name]))
+            self.assertIn('relocation',json.loads((root/'resumed/run.json').read_text()))
     def test_optimizer_groups_cover_exact_roles_and_learning_rates(self):
         config=load_joint_config();adapter=ToyJoint({})
         optimizer=build_optimizer(adapter,config)

@@ -21,7 +21,7 @@ from .inventory import discover_bags, fingerprint, metadata_report, schema_check
 EXPECTED_TYPES = dict(tracking="autoronto_msgs/msg/TrackedObjectArray",
                       odometry="nav_msgs/msg/Odometry", map="autoronto_msgs/msg/LaneletMapBin",
                       tf="tf2_msgs/msg/TFMessage",tf_static="tf2_msgs/msg/TFMessage")
-COMPATIBLE = {"field_layout_match", "compatible_bound_widening"}
+COMPATIBLE = {"field_layout_match", "compatible_bound_widening", "type_hash_match"}
 
 
 def load_config(path=None):
@@ -130,7 +130,8 @@ class BagEvents:
             declared = topics[topic]["type"]
             if declared != EXPECTED_TYPES[role] or topics[topic]["serialization_format"] != "cdr":
                 raise ValueError(f"Unexpected type/serialization for {topic}: {declared}")
-            check = schema_check(definitions.get(declared),declared,get_message)
+            check = schema_check(definitions.get(declared),declared,get_message,
+                                 recorded_hash=topics[topic].get("type_hash"),reference_bags=config.get("schema_reference_bags",[]))
             if check["status"] not in COMPATIBLE:
                 raise ValueError(f"{topic}: {check['status']}; legacy adapters are deferred")
             self.schemas[role] = check

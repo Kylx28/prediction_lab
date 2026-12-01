@@ -40,3 +40,8 @@ target_link_libraries(centerline_adapter PRIVATE centerline_core nlohmann_json::
 add_executable(simpl_adapter cpp/simpl_adapter.cpp)
 target_link_libraries(simpl_adapter PRIVATE simpl_core nlohmann_json::nlohmann_json)
 set_target_properties(simpl_adapter PROPERTIES BUILD_RPATH "/opt/onnxruntime-gpu/lib")
+
+# Persistent all-actor adapter for saved Artemis training/test scenes.
+add_executable(simpl_scene_adapter cpp/simpl_scene_adapter.cpp)
+target_link_libraries(simpl_scene_adapter PRIVATE simpl_core nlohmann_json::nlohmann_json)
+set_target_properties(simpl_scene_adapter PROPERTIES BUILD_RPATH "/opt/onnxruntime-gpu/lib")

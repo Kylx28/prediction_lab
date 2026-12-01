@@ -102,3 +102,54 @@ Resume using `--resume /path/to/last.pt`; omit `--config` on joint resume to
 restore the saved configuration. Use a new output directory for a new experiment.
 Initializing a new dataset from a fine-tuned checkpoint is a separate workflow
 and is not currently exposed by the launcher.
+
+## Left-turn collection
+
+`datasets/left_turn_scenes_v1` is separate from the manual-driving corpus.
+November 21: 5 training bags, 166 scenes, 989 actor windows. November 5: 2
+validation bags, 98 scenes, 711 actor windows. Dates stay together; no separate
+final-test split is assigned. The traffic-lights-only clip lacks tracking and
+is excluded. All targets use six seconds; individual actors are not automatically
+labelled as turning based on the bag name.
+
+Reproduce preparation with `config/training/left_turn_inventory.json`,
+`left_turn_reader.json`, `left_turn_splits.json`, and `left_turn_scenes.json`.
+Use `inventory_artemis_bags.py --config ...`, then `audit_manual_bag_reader.py
+--config ...`, then `prepare_manual_scenes.py --config ...`. The reader verifies
+missing embedded schemas using exact installed RIHS hashes or an explicitly
+configured same-hash schema reference; it never guesses an incompatible layout.
+
+Training configuration: `config/training/left_turn_joint_full_mlp.json` (fresh
+pretrained initialization; no training was started during preparation).
+To evaluate an existing joint checkpoint on this dataset:
+
+```bash
+.venv-original/bin/python scripts/evaluate_joint_checkpoint.py \
+  --checkpoint training_runs/original_joint_lora_r4_full_mlp_6s_v1/best.pt \
+  --dataset datasets/left_turn_scenes_v1 --split val --device cuda \
+  --output reports/left_turn_finetuned_validation.json
+```
+
+Preparation results: `reports/left_turn_dataset_summary.md`.
+
+## Optional direct top-1 loss
+
+```bash
+.venv-original/bin/python scripts/train_joint_simpl.py \
+  --config config/training/joint_full_mlp_top1.json --device cuda
+```
+
+This is a fresh full-manual-dataset run with Q/V LoRA and both full MLPs.
+It uses `1.0 * hard-best CE + 0.25 * best-path Smooth L1 + 1.0 * top1 error`,
+where `top1 error = 0.5 * ADE + 0.5 * FDE` of the highest-logit mode over six
+seconds. Argmax is detached: regression updates that selected path; CE trains
+mode scoring. No probability-averaged trajectory is formed.
+
+The optional `loss.top1` block controls `enabled`, `coefficient`, `ade_weight`,
+`fde_weight`, and `horizon_s`; selection is detached and complete targets are
+required. Omit it for the previous loss, or disable it with coefficient zero.
+The new config selects checkpoints by top-1 ADE, then FDE, then miss rate;
+the scheduler monitors ADE. All 20 epochs run with early stopping disabled.
+Logs and checkpoint reports include the separate `top1` loss component.
+Output: `training_runs/original_joint_lora_r4_full_mlp_top1_6s_v1`.
+The supplied coefficients are experimental starting values, not tuned results.
