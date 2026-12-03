@@ -27,7 +27,7 @@ class RosCallbackParity:
         import importlib
         self.config,self.modules = config,ros_modules(config)
         node_module = importlib.import_module("simpl_original.node")
-        self.compare = importlib.import_module("simpl_original.preprocessing_validation").compare
+        self.compare = importlib.import_module("benchmark.validation.preprocessing_validation").compare
         self.process_request = importlib.import_module("simpl_original.pipeline").process_request
         parameters = {
             "working_frame":config["working_frame"],"inference.enabled":False,

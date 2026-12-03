@@ -287,11 +287,12 @@ class OfflineBagReader:
     def provenance(self):
         root = project_path(self.config["ros_package"])
         source = [Path(__file__),Path(__file__).with_name("inventory.py"),
-                  PROJECT_ROOT/"benchmark/project_paths.py"]
+                  PROJECT_ROOT/"benchmark/project_paths.py",
+                  PROJECT_ROOT/"benchmark/validation/preprocessing_validation.py"]
         source += [Path(__file__).with_name("reader_audit.py"),PROJECT_ROOT/"scripts/audit_manual_bag_reader.py"]
         source += [root/"simpl_original"/(name+".py") for name in (
             "geometry","history","ros_history","lanelet_map","preprocessing","map_features",
-            "pipeline","node","preprocessing_validation")]
+            "pipeline","node")]
         fingerprints = [fingerprint(path,"full") for path in self.entry["files"]]
         for value in fingerprints:
             path = Path(value["path"])

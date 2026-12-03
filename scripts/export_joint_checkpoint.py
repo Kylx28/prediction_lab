@@ -71,7 +71,7 @@ def main():
             if device=='cuda' and not torch.cuda.is_available():raise RuntimeError('Requested CUDA verification but CUDA is unavailable')
             reference=restore_joint_adapter(checkpoint,device=device)
             # Exercise the ACTUAL ROS model loader, not just a local load_state_dict.
-            native=load_predictor(ModelConfig(str(ROOT),str(reference.settings['upstream']),str(exported),
+            native=load_predictor(ModelConfig(checkpoint_path=str(exported),
                 checkpoint_sha256=exported_hash,device=device))
             assert set(native.model.state_dict())==set(merged_state)
             collator=OriginalSceneCollator(reference.helper,reader_config=reader.manifest['reader_config'],upstream=reference.settings['upstream'])

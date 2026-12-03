@@ -258,3 +258,17 @@ The Artemis ROS package source now lives in `artemis/prediction_simpl`; its ROS
 name remains `simpl_original`. Active reader configs use the new path. A legacy
 source symlink keeps archived dataset paths valid, and joint-training resume
 accepts this verified path relocation while still rejecting other code/data changes.
+
+## Deployment parity audits
+
+The development-only tools are in benchmark/validation, separate from the ROS
+deployment package. Source ROS and the Artemis workspace before running them;
+the preprocessing audit also needs the existing AV2/reference environment.
+
+~~~bash
+.venv-original/bin/python -m benchmark.validation.preprocessing_validation --device cpu --output reports/preprocessing_parity.json
+.venv-original/bin/python -m benchmark.validation.inference_validation --device cpu --output reports/inference_parity.json
+~~~
+
+Use --reference-run to select saved native AV2 inputs, and --checkpoint-path to
+select native weights. Existing output reports are never overwritten.
