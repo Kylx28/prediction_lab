@@ -11,6 +11,7 @@ PYTHON=ROOT/'.venv-original/bin/python'
 MODELS=REPO/'prediction/models/model.pt'
 SCRIPT=Path(__file__).resolve()
 MANUAL_BAGS = (25, 26, 27, 28)
+AGENT_BUCKETS = (('0-10', 10), ('11-25', 25), ('26+', math.inf))
 
 def stamp(value):return int(value.sec)*1_000_000_000+int(value.nanosec)
 
@@ -24,6 +25,30 @@ def frequency(rows):
     times=[r['wall_ns']/1e9 for r in rows]
     return dict(count=len(rows),hz=(len(times)-1)/(times[-1]-times[0]) if len(times)>1 else 0.,
         interval_ms=distribution([(b-a)*1000 for a,b in zip(times,times[1:])]))
+
+def tracking_load_rates(tracking, forecast_epochs):
+    """Attribute each tracking interval and its matched forecast to its starting cutoff."""
+    latest_arrivals = {row['epoch_ns']: row for row in tracking}
+    cutoffs = [row for row in tracking if row is latest_arrivals[row['epoch_ns']]]
+    buckets = {name: dict(duration_ns=0, tracking_cutoffs=0, matched_forecasts=0)
+               for name, _ in AGENT_BUCKETS}
+    # The last cutoff has no following interval. Each other cutoff contributes once.
+    for row, following in zip(cutoffs, cutoffs[1:]):
+        name = next(name for name, maximum in AGENT_BUCKETS if row['objects'] <= maximum)
+        bucket = buckets[name]
+        bucket['duration_ns'] += following['wall_ns'] - row['wall_ns']
+        bucket['tracking_cutoffs'] += 1
+        bucket['matched_forecasts'] += row['epoch_ns'] in forecast_epochs
+
+    for bucket in buckets.values():
+        seconds = bucket.pop('duration_ns') / 1e9
+        cutoffs_in_bucket = bucket['tracking_cutoffs']
+        forecasts = bucket['matched_forecasts']
+        bucket.update(tracking_time_s=seconds,
+                      tracking_cutoff_hz=cutoffs_in_bucket / seconds if seconds else None,
+                      matched_forecast_hz=forecasts / seconds if seconds else None,
+                      coverage_percent=100 * forecasts / cutoffs_in_bucket if cutoffs_in_bucket else None)
+    return buckets
 
 def observe(out):
     import rclpy
@@ -96,6 +121,7 @@ def analyze(directory):
     result=dict(window=dict(start_offset_s=(begin-tracking[0]['epoch_ns'])/1e9,
             end_offset_s=(end-tracking[0]['epoch_ns'])/1e9,duration_s=(end-begin)/1e9),
         tracking=frequency(tracks),predictions=frequency(preds),
+        tracking_load_buckets=tracking_load_rates(tracks,published_epochs),
         prediction_tracking_arrival_latency_ms=distribution(latency),
         percent_tracking_cutoffs_predicted=100*len(published_epochs&track_epochs)/len(track_epochs),
         percent_predictions_arriving_within_50ms=100*sum(0<=v<=50 for v in latency)/len(latency) if latency else None,
