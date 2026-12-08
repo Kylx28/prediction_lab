@@ -12,6 +12,38 @@ def blend_state(before,after,alpha):
     return result
 
 
+def fill_display_ego(frames, sample_hz):
+    """Fill missing ego poses for drawing, using poses from the same clock epoch."""
+    display = list(frames)
+    index = 0
+    while index < len(frames):
+        if frames[index]['ego'] is not None:
+            index += 1
+            continue
+
+        start = index
+        reset = frames[start]['reset_index']
+        while index < len(frames) and frames[index]['reset_index'] == reset and frames[index]['ego'] is None:
+            index += 1
+
+        before = frames[start-1] if start and frames[start-1]['reset_index'] == reset else None
+        after = frames[index] if index < len(frames) and frames[index]['reset_index'] == reset else None
+        anchor = before if before is not None else after
+        if anchor is None:
+            continue
+
+        # A missing cutoff can leave a longer gap than adjacent display frames.
+        gap = after['relative_s'] - before['relative_s'] if before is not None and after is not None else 0.
+        interpolate = 0 < gap <= max(.5, 2.5/sample_hz)
+        for i in range(start, index):
+            ego = anchor['ego']
+            if interpolate:
+                alpha = (frames[i]['relative_s'] - before['relative_s'])/gap
+                ego = blend_state(before['ego'], after['ego'], alpha)
+            display[i] = dict(frames[i], ego=ego)
+    return display
+
+
 def same_track(before,after):
     return (before['track_id']==after['track_id'] and before['class_id']==after['class_id']
             and before['generation_start_ns']==after['generation_start_ns'])

@@ -1,32 +1,39 @@
-"""Dark, ego-centered prediction comparison inspired by the supplied reference video.
-
-Display-only transforms and metrics. Cached world paths and model inputs are
-never modified. Hollow forecast samples represent positions, not uncertainty.
-"""
-from bisect import bisect_right
+"""Heading-up BEV drawing and metrics for saved bag forecasts."""
 import math
 from pathlib import Path
 
 import numpy as np
 
-from .bag_motion import display_frame,forecast_layers,continuous_actor,usable_pair
+from benchmark.adapters import aligned_edges, clean_points, marking_label, resample
+from .bag_motion import continuous_actor, display_frame, fill_display_ego, forecast_layers, usable_pair
 
-BG='#15181d'
-FG='#e8e9ed'
-MUTED='#989da7'
-LANE='#777d87'
-TRUTH='#c7c9ce'
-CONSENSUS='#f053d9'
-EGO='#35e6ef'
-GOOD='#45ee40'
-MEDIUM='#ffe32d'
-BAD='#ff4a43'
-UNKNOWN='#7d8490'
-CLASS_COLORS=dict(car='#c28b11',truck='#c28b11',trailer='#c28b11',vehicle='#c28b11',
-                  bus='#ca7d25',pedestrian='#419bce',bicycle='#20b69e',cyclist='#20b69e',
-                  motorcycle='#ad6b92',motorcyclist='#ad6b92')
-DISPLAY_NAMES=dict(original='Pretrained SIMPL (AV2)',finetuned='Fine-tuned SIMPL',
-                   autoware='Autoware SIMPL',centerline='Centerline',cv='CV (unfiltered)')
+BG = '#ffffff'
+FG = '#172235'
+LANE = '#aab5c3'
+WHITE_MARKING = '#667588'
+MARKING_COLORS = {'WHITE': WHITE_MARKING, 'YELLOW': '#ac7819', 'BLUE': '#3d6d9b'}
+MARKING_STROKES = {
+    'SOLID': ('solid',), 'DASHED': ('dashed',),
+    'DOUBLE_SOLID': ('solid', 'solid'), 'DOUBLE_DASH': ('dashed', 'dashed'),
+    'SOLID_DASH': ('solid', 'dashed'), 'DASH_SOLID': ('dashed', 'solid'),
+}
+LEGEND_BACKGROUND = '#f8fafc'
+LEGEND_EDGE = '#d5dde7'
+TRUTH = '#27384d'
+CONSENSUS = '#a52382'
+EGO = '#00738c'
+EGO_FILL = '#e3f8fd'
+GOOD = '#16844b'
+MEDIUM = '#b58100'
+BAD = '#bc2d37'
+UNKNOWN = '#697587'
+METRIC_RADIUS_M = 50.
+CLASS_COLORS = dict(car='#9c5d00', truck='#9c5d00', trailer='#9c5d00', vehicle='#9c5d00',
+                    bus='#a83d19', pedestrian='#185d91', bicycle='#087459', cyclist='#087459',
+                    motorcycle='#783b73', motorcyclist='#783b73')
+DISPLAY_NAMES = dict(original='Pretrained SIMPL (AV2)', finetuned='Fine-tuned SIMPL',
+                     autoware='Autoware SIMPL', centerline='Centerline', cv='CV (unfiltered)',
+                     recorded='Recorded predictions')
 
 
 def camera_transform(points,center,heading,heading_up=True):
@@ -34,6 +41,18 @@ def camera_transform(points,center,heading,heading_up=True):
     if not heading_up:return points
     s,c=math.sin(heading),math.cos(heading)
     return points@np.array([[s,c],[-c,s]])
+
+
+def path_points(points):
+    return np.array([[np.nan, np.nan] if point is None else point for point in points], dtype=float).reshape(-1, 2)
+
+
+def _actor_box(actor):
+    state = actor['current']
+    length, width = actor['size'][:2]
+    corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])*[max(length, .5)/2, max(width, .4)/2]
+    c, s = math.cos(state['heading_rad']), math.sin(state['heading_rad'])
+    return corners @ np.array([[c, s], [-s, c]]) + [state['x'], state['y']]
 
 
 def ranked_modes(candidates):
@@ -70,12 +89,8 @@ def score_modes(candidates,reference,horizon):
     target=np.asarray(reference[1:n+1],dtype=float)
     paths=sample_modes(candidates,horizon)
     if paths is None or not np.isfinite(target).all():return None
-    probability=[m['probability'] for m in ranked_modes(candidates)]
-    chosen=consensus_index(paths,probability)
-    distances=np.linalg.norm(paths-target[None],axis=-1)
-    ade,fde=distances.mean(axis=1),distances[:,-1]
-    return dict(minade=float(ade.min()),top_ade=float(ade[0]),top_fde=float(fde[0]),
-                consensus_ade=float(ade[chosen]),consensus_fde=float(fde[chosen]),chosen=chosen)
+    distances=np.linalg.norm(paths[0]-target,axis=-1)
+    return dict(top_ade=float(distances.mean()),top_fde=float(distances[-1]))
 
 
 def error_color(score):
@@ -109,228 +124,324 @@ def camera_pose(frames,index,elapsed,args,sample_hz):
     return np.array([x,y]),heading
 
 
-def metric_series(frames,name,args):
-    """Prefix means count each stored actor/cutoff once, independent of video FPS."""
-    times=[frame['relative_s'] for frame in frames]
-    start=max(0,bisect_right(times,args.start)-1)
-    totals=dict(n=0,minade=0.,top_ade=0.,top_fde=0.,top_miss=0.,consensus_ade=0.,consensus_fde=0.,consensus_miss=0.,same=0)
-    result=[]
-    for i,frame in enumerate(frames):
-        state,_=_view_state(frame,args.track_id)
-        scores={}
+def metric_series(frames, name, args):
+    """Accumulate top-1 metrics once per stored cutoff."""
+    totals = dict(n=0, top_ade=0., top_fde=0., top_miss=0)
+    result = []
+    for frame in frames:
+        state, _ = _view_state(frame, args.track_id)
+        timestamp = frame['relative_s']
+        in_clip = args.start-1e-9 <= timestamp <= args.start+args.duration+1e-9 and not frame.get('display_only')
+        scores = {}
         for actor in frame['actors']:
-            key=actor['track_id']
-            if args.track_id is not None and key!=str(args.track_id):continue
-            current=actor['current']
-            if math.hypot(current['x']-state['x'],current['y']-state['y'])>args.radius:continue
-            value=score_modes(frame['predictions'].get(name,{}).get(key,[]),frame['reference'].get(key,[]),args.horizon)
-            if value is not None:scores[key]=value
-        if i>=start and frame['relative_s']<=args.start+args.duration+1e-9:
-            for score in scores.values():
-                totals['n']+=1
-                for key in ('minade','top_ade','top_fde','consensus_ade','consensus_fde'):totals[key]+=score[key]
-                totals['top_miss']+=score['top_fde']>2.
-                totals['consensus_miss']+=score['consensus_fde']>2.
-                totals['same']+=score['chosen']==0
-        result.append((scores,dict(totals)))
+            key = actor['track_id']
+            if args.track_id is not None and key != str(args.track_id):
+                continue
+            reference = frame['reference'].get(key, [])
+            score = score_modes(frame['predictions'].get(name, {}).get(key, []), reference, args.horizon)
+            if score is None:
+                continue
+            scores[key] = score
+            current = actor['current']
+            if in_clip and math.hypot(current['x']-state['x'], current['y']-state['y']) <= METRIC_RADIUS_M:
+                totals['n'] += 1
+                totals['top_ade'] += score['top_ade']
+                totals['top_fde'] += score['top_fde']
+                totals['top_miss'] += score['top_fde'] > 2.
+        result.append((scores, dict(totals)))
     return result
 
 
-def create_dark_scene(metadata,frames,args):
+def _ground_points(lane, key):
+    return clean_points(dict(point, z=0.) for point in lane.get(key, []))
+
+
+def lane_centerlines(lanes):
+    """Use a stored centerline or derive it from aligned, arc-length sampled boundaries."""
+    result = []
+    for lane in lanes.values():
+        center = _ground_points(lane, 'centerline')
+        if len(center) < 2:
+            left = _ground_points(lane, 'left_lane_boundary')
+            right = _ground_points(lane, 'right_lane_boundary')
+            if len(left) < 2 or len(right) < 2:
+                continue
+            left, right = aligned_edges(left, right)
+            center = (np.asarray(resample(left, 20)) + np.asarray(resample(right, 20)))/2
+        result.append(np.asarray(center)[:, :2])
+    return result
+
+
+def _double_marking_offset(points):
+    tangents = np.diff(points, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    directions = np.vstack((tangents[0], tangents[:-1] + tangents[1:], tangents[-1]))
+    normals = np.column_stack((-directions[:, 1], directions[:, 0]))
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    return .16 * np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 1e-9)
+
+
+def lane_markings(lanes):
+    """Draw shared boundaries once and use their recorded marking styles."""
+    unique = {}
+    for lane in lanes.values():
+        for side in ('left', 'right'):
+            mark = lane.get(f'{side}_lane_mark_type') or 'UNKNOWN'
+            if mark == 'NONE':
+                continue
+            points = tuple(point[:2] for point in _ground_points(lane, f'{side}_lane_boundary'))
+            if len(points) < 2:
+                continue
+            pattern = marking_label(mark)
+            strokes = MARKING_STROKES.get(pattern, ('solid',))
+            reversed_points = points[::-1]
+            if reversed_points < points:
+                points, strokes = reversed_points, strokes[::-1]
+            color = MARKING_COLORS.get(mark.rsplit('_', 1)[-1], LANE if pattern == 'UNKNOWN' else WHITE_MARKING)
+            if points not in unique or unique[points][0] == 'UNKNOWN':
+                unique[points] = (pattern, color, strokes)
+
+    result = []
+    for points, (_, color, strokes) in unique.items():
+        xy = np.asarray(points)
+        if len(strokes) == 1:
+            result.append((xy, color, strokes[0]))
+        else:
+            offset = _double_marking_offset(xy)
+            result.extend(((xy + offset, color, strokes[0]), (xy - offset, color, strokes[1])))
+    return result
+
+
+def _legend(axis, show_consensus):
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    entries = [Patch(facecolor=CLASS_COLORS[kind], alpha=.7, label=kind)
+               for kind in ('vehicle', 'bus', 'pedestrian', 'cyclist', 'motorcyclist')]
+    entries.append(Line2D([], [], color=UNKNOWN, linewidth=3., label='mode (opacity, width = probability)'))
+    if show_consensus:
+        entries.append(Line2D([], [], color=CONSENSUS, linewidth=2.6, linestyle=(0, (5, 2)), marker='o',
+                              markerfacecolor='none', label=r'consensus mode $j^*$'))
+    entries.extend([
+        Line2D([], [], color=WHITE_MARKING, linewidth=1., label='lane marking'),
+        Line2D([], [], color=TRUTH, linewidth=1., linestyle=(0, (4, 3)), label='tracker future (pseudo GT)'),
+        Patch(facecolor='none', edgecolor=GOOD, linewidth=2.2, label='top mode < 1 m off'),
+        Patch(facecolor='none', edgecolor=MEDIUM, linewidth=2.2, label='top mode 1–3 m off'),
+        Patch(facecolor='none', edgecolor=BAD, linewidth=2.2, label='top mode > 3 m off'),
+        Line2D([], [], marker='^', color='none', markerfacecolor=EGO_FILL, markeredgecolor=EGO,
+               markersize=11, label='ego'),
+    ])
+    legend = axis.legend(handles=entries, loc='lower left', fontsize=10.5, ncol=2,
+                         columnspacing=1.2, framealpha=.95, facecolor=LEGEND_BACKGROUND, edgecolor=LEGEND_EDGE,
+                         labelcolor=FG, borderpad=.5, labelspacing=.3)
+    legend.set_zorder(20)
+    return legend
+
+
+def _mode_path(mode, current, horizon):
+    values = np.asarray(mode['xy_m'], dtype=float)
+    times = mode['start_s'] + np.arange(len(values))*mode['dt_s']
+    values = values[times <= horizon+1e-6]
+    if len(values) and mode['start_s'] > 0:
+        values = np.vstack(([current['x'], current['y']], values))
+    return values
+
+
+def _forecast_artists(group, chosen, layers, frames, index, frame, args, local):
+    from matplotlib.colors import to_rgba
+
+    paths, colors, widths = [], [], []
+    truths, truth_colors = [], []
+    selected, ends, selected_colors = [], [], []
+    actors = {actor['track_id']: actor for actor in frame['actors']}
+    previous = frames[index-1] if len(layers) == 2 else None
+    old_actors = {actor['track_id']: actor for actor in previous['actors']} if previous else {}
+    name = group['name']
+    points_per_metre = group['ax'].get_window_extent().width*72/(group['ax'].figure.dpi*2*args.radius)
+    for displayed in chosen:
+        key = displayed['track_id']
+        current = actors[key]
+        old = old_actors.get(key)
+        can_fade = (old is not None and continuous_actor(old, current, frame['relative_s']-previous['relative_s'])
+                    and previous['predictions'].get(name, {}).get(key)
+                    and frame['predictions'].get(name, {}).get(key))
+        for source, weight in layers if can_fade else [(frame, 1.)]:
+            if weight <= 0:
+                continue
+            actor = old if source is previous else current
+            state = actor['current']
+            candidates = ranked_modes(source['predictions'].get(name, {}).get(key, []))
+            rendered = [(mode['probability'], _mode_path(mode, state, args.horizon)) for mode in candidates]
+            rendered = [(probability, values) for probability, values in rendered if len(values)]
+            reference = source['reference'].get(key)
+            if reference and (rendered or name == 'recorded'):
+                truths.append(local(path_points(reference[:round(args.horizon*10)+1])))
+                truth_colors.append(to_rgba(TRUTH, .9*weight))
+            if not rendered:
+                continue
+            drawn = [(p, path) for rank, (p, path) in enumerate(rendered[:args.top_k])
+                     if rank == 0 or p >= args.min_probability]
+            base = CLASS_COLORS.get(actor['class_id'].lower(), UNKNOWN)
+            start = np.array([state['x'], state['y']])
+            speed = math.hypot(state['vx_mps'], state['vy_mps'])
+            stationary = speed < .5 and all(np.linalg.norm(path[-1]-start) < 2. for _, path in drawn)
+            for probability, values in drawn:
+                paths.append(local(values))
+                opacity = .15 if stationary else .25 + .75*probability
+                colors.append(to_rgba(base, opacity*weight))
+                widths.append(2*(.06 + .24*probability)*points_per_metre)
+
+            if args.top_k > 1:
+                probabilities, all_paths = zip(*rendered)
+                # Consensus only uses endpoints, which can come from differently sampled modes.
+                endpoints = np.array([path[-1:] for path in all_paths])
+                choice = consensus_index(endpoints, probabilities)
+                values = local(all_paths[choice])
+                selected.append(values)
+                ends.append(values[-1])
+                selected_colors.append(to_rgba(CONSENSUS, .95*weight))
+
+    group['forecast'].set_segments(paths)
+    group['forecast'].set_colors(colors)
+    group['forecast'].set_linewidths(widths)
+    group['reference'].set_segments(truths)
+    group['reference'].set_colors(truth_colors)
+    group['consensus'].set_segments(selected)
+    group['consensus'].set_colors(selected_colors)
+    group['endpoints'].set_offsets(np.asarray(ends).reshape(-1, 2))
+    group['endpoints'].set_edgecolors(selected_colors)
+
+
+def _top1_text(totals):
+    n = totals['n']
+    if not n:
+        return 'Top-1   ADE n/a   FDE n/a   Miss rate n/a'
+    return (f'Top-1   ADE {totals["top_ade"]/n:.2f} m   FDE {totals["top_fde"]/n:.2f} m'
+            f'   Miss rate {totals["top_miss"]/n:.0%}')
+
+
+def create_scene(metadata, frames, args):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    from matplotlib.collections import LineCollection,PolyCollection
-    from matplotlib.lines import Line2D
-    from matplotlib.patches import Circle,Patch
+    from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.colors import to_rgba
-    from .bag_rendering import box
 
-    names=list(metadata['models']);count=len(names)
-    fig,axes=plt.subplots(1,count,figsize=(19.2,10.8),dpi=args.dpi,squeeze=False,facecolor=BG)
-    fig.subplots_adjust(left=.02,right=.98,top=.925,bottom=.285,wspace=.045)
-    times=[frame['relative_s'] for frame in frames]
-    history={name:metric_series(frames,name,args) for name in names}
-    labels={}
-    for item in getattr(args,'model_label',[]) or []:
-        name,_,text=item.partition('=');labels[name]=text
-    footer=fig.text(.5,.018,'',ha='center',va='bottom',color=FG,fontsize=14)
-    caption=fig.text(.5,.048,f'Tracker future = pseudo GT · complete refs within {args.radius:g} m · miss: FDE > 2 m · metrics use actual cutoffs'+
-                     (' · display motion interpolated' if getattr(args,'smooth_motion',False) else '')+
-                     (' · forecasts cross-faded' if getattr(args,'forecast_fade',0)>0 else ''),
-                     ha='center',color=MUTED,fontsize=9)
-    groups=[]
-    for ax,name in zip(axes[0],names):
-        ax.set_facecolor(BG);ax.set_aspect('equal',adjustable='box')
-        ax.set_xticks([]);ax.set_yticks([])
-        for spine in ax.spines.values():spine.set_visible(False)
-        ax.set_title(labels.get(name,DISPLAY_NAMES.get(name,name)),fontsize=21 if count<=2 else 17,color=FG,pad=17)
-        aspect=ax.get_position(original=True).height*10.8/(ax.get_position(original=True).width*19.2)
-        xhalf=args.radius*1.12/min(aspect,1.)
-        yhalf=args.radius*1.12*max(aspect,1.)
-        ax.set(xlim=(-xhalf,xhalf),ylim=(-yhalf,yhalf))
-        for radius in np.arange(args.range_step,args.radius+1e-8,args.range_step):
-            ax.add_patch(Circle((0,0),radius,fill=False,color='#343941',linewidth=.7,alpha=.7,zorder=0))
-            # Short range labels at the right edge, kept within the map viewport.
-            if radius<yhalf*.95:
-                ax.text(xhalf*.96,radius,f'{radius:g} m ─',ha='right',va='center',fontsize=8,color=MUTED,clip_on=True)
-        lane=LineCollection([],colors=LANE,linewidths=.65,alpha=.7,zorder=1)
-        observed=LineCollection([],colors='#64707d',linewidths=.65,alpha=.22,zorder=2)
-        truth=LineCollection([],colors=TRUTH,linewidths=1.4,linestyles='solid',zorder=3)
-        forecast=LineCollection([],linestyles='--',zorder=4)
-        selected=LineCollection([],colors=CONSENSUS,linewidths=1.2,linestyles=(0,(4,2)),zorder=6)
-        objects=PolyCollection([],linewidths=1.8,zorder=7)
-        for collection in (lane,observed,truth,forecast,selected,objects):ax.add_collection(collection)
-        samples=ax.scatter([],[],s=10,linewidths=.45,zorder=5)
-        endpoints=ax.scatter([],[],s=36,facecolors='none',edgecolors=CONSENSUS,linewidths=1.5,zorder=8)
-        ego=PolyCollection([],facecolors=BG,edgecolors=EGO,linewidths=2.,zorder=10)
-        ax.add_collection(ego)
-        notice=ax.text(.02,.025,'',transform=ax.transAxes,color=MUTED,fontsize=8)
-        position=ax.get_position();mid=(position.x0+position.x1)/2
-        fontsize=11 if count<=2 else 8.5
-        metrics=[fig.text(mid,y,'',ha='center',va='center',color=FG if j==0 else MUTED,
-                          fontsize=fontsize+1 if j==0 else fontsize)
-                 for j,y in enumerate((.120,.096,.074))]
-        handles=[Patch(facecolor=CLASS_COLORS['car'],label='vehicle / truck'),
-            Patch(facecolor=CLASS_COLORS['pedestrian'],label='pedestrian'),
-            Patch(facecolor=CLASS_COLORS['bus'],label='bus'),
-            Patch(facecolor=CLASS_COLORS['bicycle'],label='cyclist'),
-            Patch(facecolor=CLASS_COLORS['motorcycle'],label='motorcyclist'),
-            Line2D([0],[0],color=MUTED,marker='o',markerfacecolor='none',linestyle='none',label='1 s forecast samples'),
-            Line2D([0],[0],color=CONSENSUS,linestyle='--',marker='o',markerfacecolor='none',label='consensus mode'),
-            Line2D([0],[0],color=TRUTH,linestyle='-',label='tracker future'),
-            Patch(facecolor='none',edgecolor=GOOD,label='top-1 FDE < 1 m'),
-            Patch(facecolor='none',edgecolor=MEDIUM,label='top-1 FDE 1–3 m'),
-            Patch(facecolor='none',edgecolor=BAD,label='top-1 FDE > 3 m'),
-            Patch(facecolor='none',edgecolor=UNKNOWN,label='FDE unavailable'),
-            Line2D([0],[0],color=MUTED,linestyle='--',label='modes: opacity/width ∝ p'),
-            Line2D([0],[0],color=EGO,marker='^',markerfacecolor=BG,label='ego')]
-        legend=fig.legend(handles=handles,loc='lower center',bbox_to_anchor=(mid,.148),ncol=2,
-                          fontsize=8.5 if count<=2 else 7.,frameon=True,labelcolor=FG,
-                          facecolor=BG,edgecolor='#33373e',columnspacing=1.6,handlelength=1.7)
-        groups.append(dict(ax=ax,name=name,lanes=lane,history=observed,reference=truth,forecast=forecast,
-            consensus=selected,objects=objects,samples=samples,endpoints=endpoints,ego=ego,
-            notice=notice,metrics=metrics,legend=legend,labels=[]))
+    names = list(metadata['models'])
+    panel_count = len(names)
+    figure = plt.figure(figsize=(9.6*panel_count, 10.8), dpi=args.dpi, facecolor=BG)
+    metrics = {name: metric_series(frames, name, args) for name in names}
+    labels = dict(item.split('=', 1) for item in args.model_label)
+    indices = {frame['epoch_ns']: i for i, frame in enumerate(frames)}
+    sample_hz = metadata['sample_hz']
+    display_frames = fill_display_ego(frames, sample_hz)
+    footer = figure.text(.5, .022, '', ha='center', va='center', color=FG, fontsize=22)
+    groups = []
+    for i, name in enumerate(names):
+        axis = figure.add_axes([i/panel_count, .115, 1/panel_count, .815])
+        axis.set(facecolor=BG, xlim=(-args.radius, args.radius), ylim=(-args.radius, args.radius),
+                 aspect='equal', xticks=[], yticks=[])
+        axis.apply_aspect()
+        for spine in axis.spines.values():
+            spine.set_visible(False)
+        axis.set_title(labels.get(name, DISPLAY_NAMES.get(name, name)), color=FG, fontsize=26, pad=10)
 
-    def update(frame,elapsed):
-        index=max(0,bisect_right(times,frame['relative_s'])-1)
-        visual=display_frame(frames,index,elapsed,args,metadata['sample_hz'])
-        center,heading=camera_pose(frames,index,elapsed,args,metadata['sample_hz'])
-        heading_up=getattr(args,'camera','heading-up')=='heading-up'
-        def local(points):return camera_transform(points,center,heading,heading_up)
-        xhalf=max(abs(v) for v in groups[0]['ax'].get_xlim())
-        yhalf=max(abs(v) for v in groups[0]['ax'].get_ylim())
-        visible=[]
-        for actor in visual['actors']:
-            position=local([[actor['current']['x'],actor['current']['y']]])[0]
-            if abs(position[0])<=xhalf and abs(position[1])<=yhalf:visible.append(actor)
-        chosen=[a for a in visible if args.track_id is None or a['track_id']==str(args.track_id)]
-        lanes=[]
-        yhalf=max(abs(v) for v in groups[0]['ax'].get_ylim())
-        for lane in frame['lanes'].values():
-            for key in ('left_lane_boundary','right_lane_boundary'):
-                points=local([[p['x'],p['y']] for p in lane[key]])
-                if (points[:,0].max()>=-xhalf and points[:,0].min()<=xhalf
-                        and points[:,1].max()>=-yhalf and points[:,1].min()<=yhalf):lanes.append(points)
-        def path(points):return local([[np.nan,np.nan] if p is None else p for p in points])
-        observed=[path([None if s is None else [s['x'],s['y']] for s in a['history']]) for a in chosen]
-        current_ego=visual['ego']
+        lanes = LineCollection([], colors=LANE, linewidths=.65, alpha=.65, zorder=1)
+        markings = LineCollection([], linewidths=1., alpha=.85, zorder=1.1)
+        objects = PolyCollection([], edgecolors='none', zorder=3)
+        fronts = LineCollection([], linewidths=2., zorder=3.1)
+        reference = LineCollection([], linewidths=1., linestyles=(0, (4, 3)), zorder=5)
+        forecast = LineCollection([], capstyle='round', zorder=6)
+        consensus = LineCollection([], linewidths=2.6, linestyles=(0, (5, 2)), zorder=6.4)
+        endpoints = axis.scatter([], [], s=81, facecolors='none', linewidths=1., zorder=6.5)
+        outlines = PolyCollection([], facecolors='none', linewidths=2.6, zorder=7)
+        ego = PolyCollection([], facecolors=EGO_FILL, edgecolors=EGO, linewidths=2.5, zorder=8)
+        for artist in (lanes, markings, objects, fronts, reference, forecast, consensus, outlines, ego):
+            axis.add_collection(artist)
+        legend = _legend(axis, show_consensus=args.top_k > 1)
+        metric_label = figure.text((i+.5)/panel_count, .075, '', ha='center', va='center', color=FG, fontsize=15)
+        groups.append(dict(ax=axis, name=name, lanes=lanes, markings=markings,
+                           objects=objects, fronts=fronts, reference=reference,
+                           forecast=forecast, consensus=consensus, endpoints=endpoints, outlines=outlines,
+                           ego=ego, legend=legend, metric_label=metric_label, labels=[]))
+
+    previous_map = None
+    centerlines = []
+    marking_paths = []
+    ego_arrow = np.array([[0., 3.25], [1.6, -2.25], [0., -1.25], [-1.6, -2.25]])
+
+    def update(frame, elapsed):
+        nonlocal previous_map, centerlines, marking_paths
+        index = indices[frame['epoch_ns']]
+        visual = display_frame(display_frames, index, elapsed, args, sample_hz)
+        center, heading = camera_pose(display_frames, index, elapsed, args, sample_hz)
+        heading_up = args.camera == 'heading-up'
+
+        def local(points):
+            return camera_transform(points, center, heading, heading_up)
+
+        lanes = frame['lanes']
+        if lanes is not previous_map and lanes != previous_map:
+            centerlines = lane_centerlines(lanes)
+            markings = lane_markings(lanes)
+            marking_paths = [points for points, _, _ in markings]
+            colors = [color for _, color, _ in markings]
+            styles = [style for _, _, style in markings]
+            for group in groups:
+                group['markings'].set_color(colors)
+                group['markings'].set_linestyle(styles or 'solid')
+        previous_map = lanes
+        local_lanes = [local(points) for points in centerlines]
+        local_markings = [local(points) for points in marking_paths]
+        visible = [actor for actor in visual['actors']
+                   if np.linalg.norm(local([[actor['current']['x'], actor['current']['y']]])[0]) <= args.radius+10.]
+        chosen = [actor for actor in visible if args.track_id is None or actor['track_id'] == str(args.track_id)]
+        corners = [local(_actor_box(actor)) for actor in visible]
+        box_colors = [CLASS_COLORS.get(actor['class_id'].lower(), UNKNOWN) for actor in visible]
+        # Blending successive cutoffs would draw two paths even in top-1 mode.
+        layers = forecast_layers(frames, index, elapsed, args, sample_hz) if args.top_k > 1 else [(frame, 1.)]
+        ego_state = visual['ego']
+        ego_box = []
+        if ego_state is not None:
+            if args.track_id is None and args.smooth_camera:
+                position, angle = center, heading
+            else:
+                position, angle = np.array([ego_state['x'], ego_state['y']]), ego_state['heading_rad']
+            s, c = math.sin(angle), math.cos(angle)
+            ego_box = [local(ego_arrow @ np.array([[s, -c], [c, s]]) + position)]
+
         for group in groups:
-            group['lanes'].set_segments(lanes)
-            group['history'].set_segments(observed)
-            paths=[];colors=[];widths=[];dots=[];dotcolors=[];consensus=[];ends=[];consensus_colors=[];truth_paths=[];truth_colors=[]
-            prediction=frame['predictions'].get(group['name'],{})
-            scores,totals=history[group['name']][index]
-            current_actors={a['track_id']:a for a in frame['actors']}
-            layers=forecast_layers(frames,index,elapsed,args,metadata['sample_hz'])
-            for displayed_actor in chosen:
-                key=displayed_actor['track_id']
-                current_actor=current_actors[key]
-                previous=frames[index-1] if index else None
-                old_actor=next((a for a in previous['actors'] if a['track_id']==key),None) if previous else None
-                can_fade=(len(layers)==2 and old_actor is not None
-                    and continuous_actor(old_actor,current_actor,frame['relative_s']-previous['relative_s'])
-                    and previous['predictions'].get(group['name'],{}).get(key)
-                    and prediction.get(key))
-                actor_layers=layers if can_fade else [(frame,1.)]
-                for source,weight in actor_layers:
-                    if weight<=0:continue
-                    actor=old_actor if source is previous else current_actor
-                    layer_prediction=source['predictions'].get(group['name'],{})
-                    reference=source['reference'].get(actor['track_id'])
-                    if reference is not None:
-                        truth_paths.append(path(reference[:round(args.horizon*10)+1]));truth_colors.append(to_rgba(TRUTH,.9*weight))
-                    candidates=ranked_modes(layer_prediction.get(actor['track_id'],[]))
-                    rendered=[]
-                    base=CLASS_COLORS.get(actor['class_id'].lower(),UNKNOWN)
-                    for rank,mode in enumerate(candidates):
-                        times_mode=mode['start_s']+np.arange(len(mode['xy_m']))*mode['dt_s']
-                        values=np.asarray(mode['xy_m'],dtype=float)[times_mode<=args.horizon+1e-9]
-                        if not len(values):continue
-                        if mode['start_s']>0:values=np.vstack([[actor['current']['x'],actor['current']['y']],values])
-                        rendered.append(values)
-                        if rank>=args.top_k:continue
-                        probability=float(np.clip(mode['probability'],0,1))
-                        color=to_rgba(base,(.15+.8*probability)*weight)
-                        paths.append(local(values));colors.append(color);widths.append(.6+2.8*math.sqrt(probability))
-                        query=np.arange(1,math.floor(args.horizon)+1,dtype=float)
-                        original=np.asarray(mode['xy_m'])
-                        query=query[(query>=times_mode[0]-1e-9)&(query<=times_mode[-1]+1e-9)]
-                        if len(query):
-                            points=np.column_stack([np.interp(query,times_mode,original[:,d]) for d in (0,1)])
-                            dots.extend(local(points));dotcolors.extend([color]*len(points))
-                    if rendered:
-                        # Selection is based on forecast agreement, never future tracking.
-                        lengths={len(p) for p in rendered}
-                        if len(lengths)==1:
-                            selected=consensus_index(rendered,[m['probability'] for m in candidates[:len(rendered)]])
-                            values=local(rendered[selected]);consensus.append(values);ends.append(values[-1]);consensus_colors.append(to_rgba(CONSENSUS,.95*weight))
-            group['reference'].set_segments(truth_paths);group['reference'].set_colors(truth_colors)
-            group['forecast'].set_segments(paths);group['forecast'].set_colors(colors);group['forecast'].set_linewidths(widths)
-            group['consensus'].set_segments(consensus);group['consensus'].set_colors(consensus_colors)
-            group['samples'].set_offsets(np.array(dots).reshape(-1,2))
-            group['samples'].set_facecolors('none');group['samples'].set_edgecolors(dotcolors)
-            group['endpoints'].set_offsets(np.array(ends).reshape(-1,2));group['endpoints'].set_edgecolors(consensus_colors)
-            group['objects'].set_verts([local(box(actor,np.zeros(2))) for actor in visible])
-            group['objects'].set_facecolors([to_rgba(CLASS_COLORS.get(a['class_id'].lower(),UNKNOWN),.12) for a in visible])
-            group['objects'].set_edgecolors([error_color(scores.get(a['track_id'])) for a in visible])
-            if current_ego is not None:
-                # The ego glyph follows the interpolated display camera; actor
-                # boxes are display-interpolated; forecast coordinates stay at their cutoff.
-                display_ego=dict(current_ego,x=center[0],y=center[1],heading_rad=heading) if args.track_id is None and getattr(args,'smooth_camera',True) else current_ego
-                angle=display_ego['heading_rad'];s,c=math.sin(angle),math.cos(angle)
-                arrow=np.array([[0.,2.2],[-.85,-1.6],[0.,-1.05],[.85,-1.6]])
-                world=arrow@np.array([[s,-c],[c,s]])+[display_ego['x'],display_ego['y']]
-                group['ego'].set_verts([local(world)])
-            else:group['ego'].set_verts([])
-            now=np.mean([v['minade'] for v in scores.values()]) if scores else None
-            n=totals['n']
-            value=lambda x:'—' if x is None else f'{x:.2f} m'
-            group['metrics'][0].set_text(f'minADE per target   now {value(now)}   clip mean {value(totals["minade"]/n if n else None)}')
-            def metric_line(label,prefix):
-                if not n:return f'{label}   no complete {args.horizon:g} s reference'
-                return (f'{label}   ADE {totals[prefix+"_ade"]/n:.2f}   FDE {totals[prefix+"_fde"]/n:.2f} m'
-                        f'   miss {100*totals[prefix+"_miss"]/n:.0f}%   (n={n})')
-            group['metrics'][1].set_text(metric_line('top-1 (argmax p)','top'))
-            group['metrics'][2].set_text(metric_line('consensus','consensus'))
-            message=frame['errors'].get(group['name'],'')
-            if not message and not lanes and frame['lanes']:message='Map lanes outside view; increase --radius'
-            group['notice'].set_text(message[:100])
-            for text in group['labels']:text.remove()
-            group['labels']=[]
-            if getattr(args,'show_labels',False):
-                occupied=[]
-                for actor in chosen:
-                    position=local([[actor['current']['x'],actor['current']['y']]])[0]
-                    if any(np.linalg.norm(position-p)<args.radius*.18 for p in occupied):continue
-                    if len(occupied)>=args.max_labels:break
-                    occupied.append(position)
-                    speed=math.hypot(actor['current']['vx_mps'],actor['current']['vy_mps'])
-                    group['labels'].append(group['ax'].text(position[0]+.8,position[1]+.8,
-                        f'{actor["class_id"]}_{actor["track_id"]} {speed:.1f} m/s',color=FG,fontsize=7,clip_on=True))
-            group['scores']=scores;group['totals']=totals;group['camera']=(center,heading);group['display_actors']=visible
-        speed=math.hypot(current_ego['vx_mps'],current_ego['vy_mps']) if current_ego else None
-        velocity='—' if speed is None else f'{speed:.1f} m/s'
-        footer.set_text(f'{Path(metadata["bag"]["uri"]).stem}   t = {elapsed:.1f} s   ego {velocity}   cutoff {frame["relative_s"]:.2f} s')
+            scores, totals = metrics[group['name']][index]
+            group['lanes'].set_segments(local_lanes)
+            group['markings'].set_segments(local_markings)
+            group['objects'].set_verts(corners)
+            group['objects'].set_facecolors([to_rgba(color, .55) for color in box_colors])
+            # The second and third corners form the front edge.
+            group['fronts'].set_segments([points[1:3] for points in corners])
+            group['fronts'].set_colors(box_colors)
+            scored = [(points, error_color(scores[actor['track_id']])) for actor, points in zip(visible, corners)
+                      if actor['track_id'] in scores]
+            group['outlines'].set_verts([points for points, _ in scored])
+            group['outlines'].set_edgecolors([color for _, color in scored])
+            group['ego'].set_verts(ego_box)
+            _forecast_artists(group, chosen, layers, frames, index, frame, args, local)
+
+            group['metric_label'].set_text(_top1_text(totals))
+            group.update(totals=totals, camera=(center, heading))
+            for label in group['labels']:
+                label.remove()
+            group['labels'] = []
+            if args.show_labels:
+                ordered = sorted(chosen, key=lambda actor: math.hypot(
+                    actor['current']['x']-center[0], actor['current']['y']-center[1]))
+                for actor in ordered[:args.max_labels]:
+                    state = actor['current']
+                    x, y = local([[state['x'], state['y']]])[0]
+                    speed = math.hypot(state['vx_mps'], state['vy_mps'])
+                    group['labels'].append(group['ax'].text(x+.6, y+.6, f'{actor["track_id"]} {speed:.1f} m/s',
+                                                          color=FG, fontsize=8, zorder=9, clip_on=True))
+        speed = f'{math.hypot(ego_state["vx_mps"], ego_state["vy_mps"]):.1f} m/s' if ego_state else 'n/a'
+        footer.set_text(f'{Path(metadata["bag"]["uri"]).stem}   t = {elapsed:.1f} s   ego {speed}')
         return groups
-    return fig,update
+
+    return figure, update
