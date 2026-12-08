@@ -106,29 +106,44 @@ class CutoffFrame:
 
 class BagEvents:
     """Streaming, typed messages with schema guards; never preload transforms."""
-    def __init__(self, entry, config):
+    def __init__(self, entry, config, *, prediction_topic=None, progress=None):
         import rosbag2_py
         from rosidl_runtime_py.utilities import get_message
+
+        def report(message):
+            if progress is not None:
+                progress(message)
+
         validate_config(config)
         self.entry,self.config = entry,deepcopy(config)
+        report('Reading bag metadata')
         self.metadata = metadata_report(entry)
         topics = {t["name"]:t for t in self.metadata["topics"]}
-        missing = [topic for topic in config["topics"].values()
+        inputs = dict(config["topics"])
+        expected = dict(EXPECTED_TYPES)
+        if prediction_topic is not None:
+            if not prediction_topic.startswith("/") or prediction_topic in inputs.values():
+                raise ValueError("The prediction topic must be a distinct absolute ROS topic")
+            inputs["prediction"] = prediction_topic
+            expected["prediction"] = "autoronto_msgs/msg/PredictedObjectArray"
+        missing = [topic for topic in inputs.values()
                    if topic not in topics or not topics[topic]["message_count"]]
         # Some odom-frame bags legitimately have no dynamic TF; static TF is
         # optional too. Required transforms are still checked by sample-time lookup.
-        required = [t for role,t in config["topics"].items() if role in {"tracking","odometry","map"}]
+        required = [t for role,t in inputs.items() if role in {"tracking","odometry","map","prediction"}]
         if any(t in missing for t in required):
             raise ValueError(f"Bag lacks required nonempty topics: {missing}")
+        report('Opening the bag reader')
         self.reader = rosbag2_py.SequentialReader()
         self.reader.open(rosbag2_py.StorageOptions(uri=entry["uri"],storage_id=entry["storage_id"]),
                          rosbag2_py.ConverterOptions("",""))
+        report('Checking recorded message schemas')
         definitions = {d.topic_type:d for d in self.reader.get_all_message_definitions()}
         self.schemas,self.message_types,self.roles = {},{},{}
-        for role,topic in config["topics"].items():
+        for role,topic in inputs.items():
             if topic in missing: continue
             declared = topics[topic]["type"]
-            if declared != EXPECTED_TYPES[role] or topics[topic]["serialization_format"] != "cdr":
+            if declared != expected[role] or topics[topic]["serialization_format"] != "cdr":
                 raise ValueError(f"Unexpected type/serialization for {topic}: {declared}")
             check = schema_check(definitions.get(declared),declared,get_message,
                                  recorded_hash=topics[topic].get("type_hash"),reference_bags=config.get("schema_reference_bags",[]))
@@ -140,6 +155,7 @@ class BagEvents:
         order = rosbag2_py.ReadOrder()
         order.sort_by = rosbag2_py.ReadOrderSortBy.ReceivedTimestamp
         order.reverse = False
+        report('Configuring receive order and topic filter')
         self.receive_order_supported = self.reader.set_read_order(order)
         self.reader.set_filter(rosbag2_py.StorageFilter(topics=list(self.roles)))
         self._used = False
@@ -162,7 +178,7 @@ class BagEvents:
 
 class CausalProcessor:
     """Receive-order ROS adapter state; no labels are ever passed to preprocessing."""
-    def __init__(self, bag_id, config):
+    def __init__(self, bag_id, config, *, prepare_model_input=True):
         from rclpy.duration import Duration
         from tf2_ros import Buffer
         self.config = deepcopy(config)
@@ -177,6 +193,7 @@ class CausalProcessor:
         self.map_adapter = self.modules["lanelet_map"].LaneletMapAdapter(
             self.buffer,config["working_frame"],config["map_cache_size"],config["max_map_payload_bytes"])
         self.bag_id = bag_id
+        self.prepare_model_input = prepare_model_input
         self.counts = Counter()
         self.errors = Counter()
         self.last_selected_epoch = None
@@ -246,6 +263,14 @@ class CausalProcessor:
         return labels
 
     def _frame(self,event):
+        if not self.prepare_model_input:
+            snapshot = self.store.capture(self.config["working_frame"])
+            snapshot.pop("raw_history")
+            active = self.map_adapter.active
+            if active is not None:
+                active = dict(active, metadata=deepcopy(active["metadata"]))
+            return CutoffFrame(self.bag_id,event.index,event.record_ns,self.store.epoch_ns,
+                               self.store.stats["history_resets"],"observed","",snapshot,active,None)
         snapshot = self.store.snapshot(self.config["working_frame"])
         active = deepcopy(self.map_adapter.active)
         payload,status,reason = None,"ready",""

@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import numpy as np
 from benchmark.project_paths import PROJECT_ROOT
@@ -123,13 +124,16 @@ def collect(args):
         value=getattr(args,role+'_topic')
         if value:config['topics'][role]=value
     if args.working_frame:config['working_frame']=args.working_frame
+    print(f'Finding bag {args.bag}', flush=True)
     entry=resolve_bag(args.bag,args.bag_root)
     models={}
     try:
         if prediction_topic:
             from tf2_ros import TransformException
+            print(f'Preparing the Artemis reader for {prediction_topic}', flush=True)
             processor = CausalProcessor(entry['bag_id'], config, prepare_model_input=False)
-            events = BagEvents(entry, config, prediction_topic=prediction_topic)
+            events = BagEvents(entry, config, prediction_topic=prediction_topic,
+                               progress=lambda message: print(message, flush=True))
         else:
             from .bag_models import create_model
             modules=ros_modules(config)
@@ -146,7 +150,14 @@ def collect(args):
         clip_end = None if args.duration is None else args.start + args.duration
         span = f'from {args.start:g} s through the end' if clip_end is None else f'from {args.start:g} to {clip_end:g} s'
         print(f'Reading {entry["uri"]} {span}', flush=True)
+        next_update = time.monotonic()+5
         for event in events:
+            if prediction_topic and time.monotonic() >= next_update:
+                epoch = processor.store.epoch_ns
+                position = 'waiting for tracking' if origin is None else f'tracking at {(epoch-origin)/1e9:.1f} s'
+                print(f'Scanned {event.index+1:,} selected messages, {position}, '
+                      f'{len(frames):,} prepared frames', flush=True)
+                next_update = time.monotonic()+5
             if event.role == 'prediction':
                 try:
                     epoch, paths = recorded_forecasts(event.message, processor)
@@ -188,8 +199,10 @@ def collect(args):
                         except (ValueError,RuntimeError) as error:
                             row['errors'][name]=str(error);errors[name+': '+str(error)]+=1
                 frames.append(row)
-                if len(frames)%10==0:print(f'Prepared {len(frames)} frames through bag time {relative_s:.1f} s',flush=True)
+                if not prediction_topic and len(frames)%10==0:
+                    print(f'Prepared {len(frames)} frames through bag time {relative_s:.1f} s',flush=True)
         if not frames:raise ValueError('No tracking frames in the selected clip; check bag, start time and topics')
+        print(f'Finished reading the bag. Joining {len(frames):,} frames to future tracking', flush=True)
         for name in models:
             if not predicted[name]:raise ValueError(f'No forecasts from {name}. Check clip/track selection and inputs. Errors: {dict(errors)}; reader: {processor.report()}')
         if lookahead is not None:frames.append(lookahead)
@@ -220,18 +233,39 @@ def collect(args):
         for model in models.values():model.close()
 
 
-def save_cache(path,metadata,frames):
+def save_cache(path,metadata,frames,*,reuse_lanes=False):
+    if reuse_lanes:
+        metadata = dict(metadata, schema_version=2)
     with gzip.open(path,'wt',encoding='utf-8') as stream:
         stream.write(json.dumps(dict(type='metadata',value=metadata),allow_nan=False)+'\n')
-        for frame in frames:stream.write(json.dumps(frame,allow_nan=False)+'\n')
+        previous_lanes = None
+        for frame in frames:
+            lanes = frame['lanes'] if reuse_lanes else None
+            if reuse_lanes and previous_lanes is not None and (lanes is previous_lanes or lanes == previous_lanes):
+                row = dict(frame)
+                del row['lanes']
+            else:
+                row = frame
+            stream.write(json.dumps(row,allow_nan=False)+'\n')
+            previous_lanes = lanes
 
 
 def load_cache(path):
     with gzip.open(path,'rt',encoding='utf-8') as stream:
         header=json.loads(next(stream))
-        if header.get('type')!='metadata' or header['value'].get('schema_version')!=1:
+        version = header['value'].get('schema_version') if header.get('type') == 'metadata' else None
+        if version not in (1, 2):
             raise ValueError('Unsupported visualization cache')
-        frames=[json.loads(line) for line in stream]
+        frames=[]
+        previous_lanes=None
+        for line in stream:
+            frame=json.loads(line)
+            if version==2:
+                if 'lanes' not in frame:
+                    if previous_lanes is None:raise ValueError('Visualization cache is missing its initial lane geometry')
+                    frame['lanes']=previous_lanes
+                previous_lanes=frame['lanes']
+            frames.append(frame)
     if not frames or any(b['epoch_ns']<=a['epoch_ns'] for a,b in zip(frames,frames[1:])):
         raise ValueError('Cache must contain nonempty, strictly increasing tracking cutoffs')
     return header['value'],frames
@@ -243,6 +277,7 @@ def render(metadata,frames,args):
     cutoffs=[frame for frame in frames if not frame.get('display_only',False)]
     if not cutoffs:raise ValueError('No forecast cutoffs to display')
     times=[frame['relative_s'] for frame in cutoffs]
+    print(f'Preparing the video layout for {len(cutoffs):,} cutoffs', flush=True)
     fig,update=create_scene(metadata,frames,args)
     start=max(args.start,metadata['start_s'])
     end=min(args.start+args.duration,metadata['start_s']+metadata['duration_s'],frames[-1]['relative_s']+1/metadata['sample_hz'])
@@ -256,6 +291,7 @@ def render(metadata,frames,args):
     with tempfile.NamedTemporaryFile(prefix=args.output.stem+'.partial-',suffix='.mp4',dir=args.output.parent,delete=False) as stream:
         temporary=Path(stream.name)
     try:
+        print(f'Encoding {count:,} video frames at {args.fps:g} fps', flush=True)
         with writer.saving(fig,str(temporary),dpi=args.dpi):
             for i in range(count):
                 elapsed=min(end,start+i*args.speed/args.fps)
@@ -266,7 +302,8 @@ def render(metadata,frames,args):
                 update(cutoffs[index],elapsed)
                 if i==0:fig.savefig(args.output.with_suffix('.png'),dpi=args.dpi)
                 writer.grab_frame()
-                if (i+1)%100==0:print(f'Encoded {i+1}/{count} video frames',flush=True)
+                if i==0 or (i+1)%100==0 or i+1==count:
+                    print(f'Encoded {i+1:,}/{count:,} video frames', flush=True)
         if getattr(args,'overwrite',False):temporary.replace(args.output)
         else:
             os.link(temporary,args.output)
@@ -284,7 +321,9 @@ def parser():
     result.add_argument('--model',action='append',help='Repeat: original, finetuned[=CHECKPOINT], autoware[=ONNX], centerline, cv')
     result.add_argument('--prediction-topic',help='Use recorded PredictedObjectArray forecasts from this ROS topic')
     result.add_argument('--cache',type=Path,help='Rerender a saved .frames.jsonl.gz without reading the bag or running models')
-    result.add_argument('--output',type=Path,default=PROJECT_ROOT/'reports/visualizations/comparison.mp4',help='Destination MP4 video')
+    result.add_argument('--cache-only',action='store_true',help='Read the bag and save a frame cache without encoding video')
+    result.add_argument('--output',type=Path,default=PROJECT_ROOT/'reports/visualizations/comparison.mp4',
+                        help='Destination MP4, or .frames.jsonl.gz for --cache-only')
     result.add_argument('--reader-config',type=Path,default=PROJECT_ROOT/'config/training/manual_reader.json')
     result.add_argument('--bag-root',type=Path)
     result.add_argument('--start',type=float,default=None,help='Seconds after the first tracking cutoff; earlier data still warms history/maps')
@@ -319,6 +358,7 @@ def main(argv=None):
     if bool(args.bag)==bool(args.cache):cli.error('Provide exactly one bag or --cache')
     if args.cache and (args.model or args.prediction_topic):cli.error('--cache already contains forecasts; omit --model and --prediction-topic')
     if args.model and args.prediction_topic:cli.error('Use --prediction-topic for recorded forecasts or --model for offline inference')
+    if args.cache_only and (args.cache or args.play):cli.error('--cache-only requires a bag and cannot be used with --play')
     cached=None
     if args.cache:cached=load_cache(args.cache)
     args.horizon=(cached[0]['horizon_s'] if cached else 6.) if args.horizon is None else args.horizon
@@ -332,7 +372,18 @@ def main(argv=None):
         or any(not math.isfinite(v) or v<=0 for v in (args.horizon,args.sample_hz,args.fps,args.speed,args.radius))
         or args.horizon>6 or not math.isclose(args.horizon*10,round(args.horizon*10),abs_tol=1e-7) or args.sample_hz>100 or args.fps>120 or (args.track_id is not None and args.track_id<0)):
         cli.error('Invalid clip/render settings; horizon must be on the 0.1 s grid and at most 6 s')
-    if args.output.suffix.lower()!='.mp4':cli.error('--output must end in .mp4')
+    extension = '.frames.jsonl.gz' if args.cache_only else '.mp4'
+    if not args.output.name.lower().endswith(extension):cli.error(f'--output must end in {extension}')
+    if args.cache_only:
+        args.output = args.output.expanduser().resolve()
+        if args.output.exists() and not args.overwrite:
+            cli.error('Output exists; choose another name or pass --overwrite')
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        metadata, frames = collect(args)
+        print(f'Writing frame cache to {args.output}', flush=True)
+        save_cache(args.output, metadata, frames, reuse_lanes=True)
+        print(f'Saved {args.output}', flush=True)
+        return
     if not shutil.which('ffmpeg'):cli.error('ffmpeg is required')
     if args.play and not shutil.which('ffplay'):cli.error('ffplay is required for --play')
     args.output=args.output.expanduser().resolve();args.output.parent.mkdir(parents=True,exist_ok=True)
@@ -347,6 +398,7 @@ def main(argv=None):
     else:
         metadata,frames=collect(args)
         args.duration=metadata['duration_s']
+        print(f'Writing frame cache to {cache}', flush=True)
         save_cache(cache,metadata,frames)
     if args.display_models:
         if len(set(args.display_models))!=len(args.display_models) or set(args.display_models)-set(metadata['models']):
